@@ -1,0 +1,293 @@
+# Restoka API
+
+Contract between the backend, the UI, and the agent. The endpoints are built in this order: stock, purchase orders, proposals and agent logs. Until then, use the example JSON below as mock data.
+
+## Basics
+
+- Every endpoint needs a session cookie from better-auth (Google or guest). The first request creates the user's cafe: a simulated one for a guest, an empty one for a Google user.
+- Send and receive JSON. Field names are camelCase.
+- Quantities are integers in the ingredient's unit (`ml`, `gram`, or `pcs`). Money is whole rupiah. `dailyUsage`, `daysLeft`, and `costPerUnit` can have decimals.
+- Times are ISO 8601 in UTC. Show them in the user's time zone.
+- `null` means unknown. Do not show it as 0.
+
+### Errors
+
+Every error has this shape. `message` is Indonesian and safe to show to the user. Use `code` in logic.
+
+```json
+{ "error": { "code": "ORDER_CHANGED", "message": "Pesanan sudah berubah, cek lagi." } }
+```
+
+| Status | Code | Meaning | What the UI should do |
+|---|---|---|---|
+| 400 | `INVALID_INPUT` | The request body or query is not valid | Show the message |
+| 401 | `UNAUTHENTICATED` | No session | Go to sign-in |
+| 403 | `FORBIDDEN` | The role may not do this | Show the message |
+| 404 | `NOT_FOUND` | It does not exist, or belongs to another cafe | Show a not-found state |
+| 409 | `ORDER_CHANGED` | The `version` sent is not the latest | Load the order again and ask the owner to check it |
+| 409 | `ORDER_STATUS_INVALID` | The order's status does not allow this action | Load the order again |
+| 409 | `NOT_DEMO` | Reset was called on a real cafe | Hide the reset button when `isDemo` is false |
+| 429 | `AGENT_LIMIT` | The AI usage limit is reached | Show the message |
+| 500 | `INTERNAL` | Server error | Offer to try again |
+
+400, 401, 403, and 500 can come from any endpoint. The sections below list only the other codes.
+
+### Order versions
+
+Every order has a `version`. Send the version the owner is looking at with each action. If the order changed in the meantime, the API answers 409 `ORDER_CHANGED` and does nothing. Always replace your copy with the order in the response, because an edit raises the version.
+
+### Codes and labels
+
+| Field | Codes |
+|---|---|
+| Stock `status` | `critical`, `low`, `safe` |
+| Order `status` | `draft` (Draf), `approved` (Disetujui), `sent` (Terkirim), `out_of_stock` (Stok habis), `replaced` (Diganti), `rejected` (Ditolak) |
+| Proposal `type` | `out_of_stock` (Stok pemasok habis), `price_increase` (Harga naik), `low_stock` (Stok menipis) |
+| Option `type` | `order` (Pesan ke pemasok), `substitute` (Pakai bahan pengganti), `menu_change` (Ubah menu) |
+| Log `actor` | `agent` (Agen AI), `owner` (Pemilik) |
+
+Allowed order actions:
+
+| Status | Edit | Approve | Reject | Send | Out of stock |
+|---|---|---|---|---|---|
+| `draft` | yes | yes | yes | | |
+| `approved` | yes, returns it to `draft` | | yes | yes | |
+| `sent` | | | | | yes |
+| Any other | | | | | |
+
+## Stock
+
+### GET /api/ingredients
+
+Access: `ingredients`, view.
+
+```json
+{
+  "ingredients": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Susu UHT",
+      "uom": "ml",
+      "stockQty": 24000,
+      "leadTimeDays": 1,
+      "shelfLifeDays": 5,
+      "dailyUsage": 12000,
+      "daysLeft": 2,
+      "status": "critical",
+      "stockUpdatedAt": "2026-12-28T02:00:00.000Z",
+      "substitutes": [
+        {
+          "ingredientId": "11111111-1111-4111-8111-222222222222",
+          "name": "Susu oat",
+          "stockQty": 6000,
+          "ratioPercent": 100,
+          "note": "Rasa sedikit lebih manis"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`dailyUsage`, `daysLeft`, and `status` are `null` when the ingredient has no sales to estimate from. `ratioPercent` is the substitute quantity needed per 100 units of the original.
+
+### PATCH /api/ingredients/[id]
+
+Saves a physical stock count. Access: `ingredients`, update. Errors: 404.
+
+```json
+{ "stockQty": 30000 }
+```
+
+Response: `{ "ingredient": { ... } }`, with the same fields as one item in the list.
+
+## Proposals
+
+### GET /api/proposals
+
+Newest first. Access: `proposals`, view.
+
+```json
+{
+  "proposals": [
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "type": "out_of_stock",
+      "ingredientId": "11111111-1111-4111-8111-111111111111",
+      "ingredientName": "Susu UHT",
+      "summary": "Pemasok C kehabisan susu. Pemasok B paling hemat untuk 4 hari.",
+      "createdAt": "2026-12-28T02:05:00.000Z"
+    }
+  ]
+}
+```
+
+### GET /api/proposals/[id]
+
+Access: `proposals`, view. Errors: 404.
+
+```json
+{
+  "proposal": {
+    "id": "22222222-2222-4222-8222-222222222222",
+    "type": "out_of_stock",
+    "ingredientId": "11111111-1111-4111-8111-111111111111",
+    "ingredientName": "Susu UHT",
+    "summary": "Pemasok C kehabisan susu. Pemasok B paling hemat untuk 4 hari.",
+    "createdAt": "2026-12-28T02:05:00.000Z",
+    "supplierMessage": "Maaf kak, susu UHT lagi kosong sampai minggu depan.",
+    "options": [
+      {
+        "id": "33333333-3333-4333-8333-333333333331",
+        "type": "order",
+        "supplierId": "44444444-4444-4444-8444-44444444444b",
+        "ingredientId": null,
+        "orderQty": 36000,
+        "expectedWasteQty": 0,
+        "totalCost": 717000,
+        "explanation": "Cukup untuk 4 hari dan tidak ada yang terbuang.",
+        "isRecommended": true,
+        "orders": []
+      },
+      {
+        "id": "33333333-3333-4333-8333-333333333332",
+        "type": "order",
+        "supplierId": "44444444-4444-4444-8444-44444444444a",
+        "ingredientId": null,
+        "orderQty": 60000,
+        "expectedWasteQty": 12000,
+        "totalCost": 1080000,
+        "explanation": "Harga per liter lebih murah, tetapi 12 liter akan terbuang.",
+        "isRecommended": false,
+        "orders": []
+      }
+    ]
+  }
+}
+```
+
+`orders` holds the orders made from that option, with the fields shown in the next section. The numbers are `null` for `substitute` and `menu_change`. `supplierMessage` is text from outside the app: show it as plain text, never as HTML.
+
+## Purchase orders
+
+### The order object
+
+```json
+{
+  "order": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "supplierId": "44444444-4444-4444-8444-44444444444b",
+    "supplierName": "Pemasok B",
+    "proposalOptionId": "33333333-3333-4333-8333-333333333331",
+    "replacesOrderId": "55555555-5555-4555-8555-55555555555c",
+    "status": "draft",
+    "version": 2,
+    "shippingCost": 15000,
+    "note": null,
+    "items": [
+      {
+        "ingredientId": "11111111-1111-4111-8111-111111111111",
+        "name": "Susu UHT",
+        "uom": "ml",
+        "packSize": 1000,
+        "packs": 36,
+        "pricePerPack": 19500
+      }
+    ],
+    "totalCost": 717000,
+    "approvedAt": null,
+    "sentAt": null
+  }
+}
+```
+
+`totalCost` includes shipping. A new order can already have a version above 1, so never assume the number.
+
+### GET /api/purchase-orders
+
+Newest first. Access: `purchase_orders`, view. Response: `{ "orders": [ ... ] }`.
+
+### GET /api/purchase-orders/[id]
+
+Access: `purchase_orders`, view. Response: the order object. Errors: 404.
+
+### POST /api/purchase-orders
+
+Makes a draft from an option the owner picked. Access: `purchase_orders`, create. Errors: 404.
+
+```json
+{ "proposalOptionId": "33333333-3333-4333-8333-333333333332" }
+```
+
+Response: 201 and the order object. If the option already has an order that was not rejected, the API returns that order. An option without a supplier gives 400.
+
+### PATCH /api/purchase-orders/[id]
+
+Access: `purchase_orders`, update. Errors: 404, both order 409 codes.
+
+```json
+{
+  "version": 2,
+  "note": "Kirim sebelum jam 9 pagi",
+  "items": [{ "ingredientId": "11111111-1111-4111-8111-111111111111", "packs": 40 }]
+}
+```
+
+`note` and `items` are optional, but send at least one. `items` changes the packs of ingredients already in the order (1 to 10,000). Price and supplier cannot be changed. Response: the order object, always as `draft`.
+
+### POST /api/purchase-orders/[id]/approve, /reject, /out-of-stock
+
+Access: `purchase_orders`, approve. Errors: 404, both order 409 codes.
+
+```json
+{ "version": 2 }
+```
+
+Response: the order object with its new status. Use `out-of-stock` when the supplier says a sent order cannot be filled.
+
+### POST /api/purchase-orders/[id]/send
+
+Same request, access, and errors as approve. Marks the order as sent and returns a WhatsApp link. The app does not send the message itself: open the link so the owner can press send. If this order replaces an out-of-stock order, that order becomes `replaced`.
+
+```json
+{
+  "order": { "id": "55555555-5555-4555-8555-555555555555", "status": "sent", "version": 2 },
+  "whatsappUrl": "https://wa.me/6200000000002?text=Halo%20Pemasok%20B"
+}
+```
+
+This example is shortened. The real response has the full order object and the full message.
+
+## Agent logs
+
+### GET /api/agent-logs
+
+Latest 100, newest first. Add `?proposalId=` to see one proposal. Access: `agent_logs`, view.
+
+```json
+{
+  "logs": [
+    {
+      "id": "42",
+      "actor": "agent",
+      "action": "compare_suppliers",
+      "detail": { "runId": "66666666-6666-4666-8666-666666666666" },
+      "proposalId": "22222222-2222-4222-8222-222222222222",
+      "purchaseOrderId": null,
+      "createdAt": "2026-12-28T02:04:58.000Z"
+    }
+  ]
+}
+```
+
+`detail` differs per action, so do not depend on its fields.
+
+## Demo
+
+### POST /api/demo/reset
+
+Restores the simulated cafe. No request body. Access: `ingredients`, update. Errors: 409 `NOT_DEMO`. All ids change, so load every screen again.
+
+```json
+{ "cafe": { "id": "77777777-7777-4777-8777-777777777777", "name": "Kafe Contoh", "isDemo": true } }
+```
