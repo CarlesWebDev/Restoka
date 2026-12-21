@@ -24,7 +24,6 @@ describe.skipIf(!url)("guest account linking", async () => {
   const emails: string[] = [];
   afterAll(async () => {
     await pool.query(`DELETE FROM "user" WHERE email = ANY($1)`, [emails]);
-    await pool.end();
   });
 
   async function call(path: string, body: object, cookie = "") {
@@ -70,6 +69,23 @@ describe.skipIf(!url)("guest account linking", async () => {
     expect(await cafeNames(owner.id)).toEqual(["Kafe Demo"]);
     const { rowCount } = await pool.query(`SELECT 1 FROM "user" WHERE id = $1`, [guest.id]);
     expect(rowCount).toBe(0);
+  });
+
+  test("a complete demo cafe survives the move, including its sent order", async () => {
+    const { createDemoCafe } = await import("./cafes");
+    const guest = await call("/sign-in/anonymous", {});
+    const cafeId = await createDemoCafe(guest.id);
+
+    const owner = await call("/sign-up/email", newAccount(), guest.cookie);
+
+    const { rows } = await pool.query(
+      `SELECT c.id, o.status, o.approved_by,
+              (SELECT count(*)::int FROM ingredients WHERE cafe_id = c.id) AS ingredients
+       FROM cafes c JOIN purchase_orders o ON o.cafe_id = c.id WHERE c.user_id = $1`,
+      [owner.id],
+    );
+    // The guest who approved the order is gone, so approved_by is empty.
+    expect(rows).toEqual([{ id: cafeId, status: "sent", approved_by: null, ingredients: 10 }]);
   });
 
   test("a user who already has a cafe keeps it", async () => {
