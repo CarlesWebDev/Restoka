@@ -11,6 +11,8 @@
   "dependencies": {
     "@ai-sdk/deepseek": "^3.0.102",
     "@base-ui/react": "^1.10.0",
+    "@neon/config": "^1.18.1",
+    "@neon/env": "^2.1.30",
     "@neondatabase/serverless": "^1.2.2",
     "ai": "^7.1.15",
     "better-auth": "^1.7.30",
@@ -32,6 +34,7 @@
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/bun": "^1.5.0",
     "@types/node": "^20",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
