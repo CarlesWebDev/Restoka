@@ -82,7 +82,10 @@ INSERT INTO master_menu (code, label, sort_order) VALUES
   ('ingredients',     'Stok bahan', 1),
   ('proposals',       'Usulan',     2),
   ('purchase_orders', 'Pesanan',    3),
-  ('agent_logs',      'Jejak agen', 4);
+  ('agent_logs',      'Jejak agen', 4),
+  ('suppliers',       'Pemasok',    5),
+  ('menu_items',      'Menu kafe',  6),
+  ('sales',           'Penjualan',  7);
 
 CREATE TABLE master_role (
   code  text PRIMARY KEY,
@@ -104,11 +107,14 @@ CREATE TABLE master_access (
   can_approve boolean NOT NULL DEFAULT false,
   PRIMARY KEY (role, menu)
 );
-INSERT INTO master_access (role, menu, can_view, can_update, can_approve) VALUES
-  ('owner', 'ingredients',     true, true,  false),
-  ('owner', 'proposals',       true, false, false),
-  ('owner', 'purchase_orders', true, true,  true),
-  ('owner', 'agent_logs',      true, false, false);
+INSERT INTO master_access (role, menu, can_view, can_create, can_update, can_approve) VALUES
+  ('owner', 'ingredients',     true, true,  true,  false),
+  ('owner', 'proposals',       true, false, false, false),
+  ('owner', 'purchase_orders', true, true,  true,  true),
+  ('owner', 'agent_logs',      true, false, false, false),
+  ('owner', 'suppliers',       true, true,  true,  false),
+  ('owner', 'menu_items',      true, true,  true,  false),
+  ('owner', 'sales',           true, true,  true,  false);
 
 -- Everyone who signs in owns their own cafe, so owner is the default. Never let
 -- a request set this column.
