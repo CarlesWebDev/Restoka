@@ -1,0 +1,169 @@
+import { createGuest, testDatabaseUrl } from "./test-helpers";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { PATCH } from "@/app/api/ingredients/[id]/route";
+import { GET } from "@/app/api/ingredients/route";
+import { ensureCafe } from "./cafes";
+import { pool } from "./db";
+import { getStock, type IngredientStock } from "./stock";
+
+const url = "http://localhost:3000/api/ingredients";
+
+describe.skipIf(!testDatabaseUrl)("stock", () => {
+  type Guest = Awaited<ReturnType<typeof createGuest>> & { cafeId: string };
+  const cleanups: (() => Promise<void>)[] = [];
+  let demo: Guest;
+  let other: Guest;
+
+  async function newGuest(isAnonymous: boolean): Promise<Guest> {
+    const guest = await createGuest();
+    cleanups.push(guest.cleanup);
+    return { ...guest, cafeId: await ensureCafe({ id: guest.userId, isAnonymous }) };
+  }
+
+  beforeAll(async () => {
+    [demo, other] = await Promise.all([newGuest(true), newGuest(true)]);
+  });
+  afterAll(async () => {
+    for (const cleanup of cleanups) await cleanup();
+  });
+
+  async function list(guest: Guest): Promise<IngredientStock[]> {
+    const response = await GET(new Request(url, { headers: guest.headers }), undefined);
+    expect(response.status).toBe(200);
+    return (await response.json()).ingredients;
+  }
+
+  const patch = (guest: Guest, id: string, body: unknown) =>
+    PATCH(
+      new Request(`${url}/${id}`, {
+        method: "PATCH",
+        headers: guest.headers,
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ id }) },
+    );
+
+  const byName = (items: IngredientStock[], name: string) =>
+    items.find((item) => item.name === name)!;
+
+  test("milk is critical and shows its substitute", async () => {
+    const items = await list(demo);
+    expect(items).toHaveLength(10);
+    const milk = byName(items, "Susu UHT");
+    expect(milk).toMatchObject({
+      uom: "ml",
+      stockQty: 24_000,
+      leadTimeDays: 1,
+      shelfLifeDays: 5,
+      dailyUsage: 12_000,
+      daysLeft: 2,
+      status: "critical",
+      substitutes: [
+        {
+          ingredientId: byName(items, "Susu oat").id,
+          name: "Susu oat",
+          stockQty: 6_000,
+          ratioPercent: 100,
+          note: "Rasa sedikit lebih manis",
+        },
+      ],
+    });
+    expect(new Date(milk.stockUpdatedAt).toISOString()).toBe(milk.stockUpdatedAt);
+    expect(byName(items, "Gula aren cair")).toMatchObject({ dailyUsage: 800, status: "low" });
+    expect(byName(items, "Teh hitam")).toMatchObject({ dailyUsage: 100, status: "safe" });
+  });
+
+  test("an ingredient without sales has no estimate", async () => {
+    expect(byName(await list(demo), "Susu oat")).toMatchObject({
+      dailyUsage: null,
+      daysLeft: null,
+      status: null,
+      substitutes: [],
+    });
+  });
+
+  // A cafe with one ingredient (100 ml per serving) and the given sales.
+  async function cafeWithSales(sales: Record<string, number>) {
+    const guest = await newGuest(false);
+    await pool.query(
+      `WITH i AS (
+         INSERT INTO ingredients (cafe_id, name, uom, stock_qty, lead_time_days, shelf_life_days)
+         VALUES ($1, 'Susu', 'ml', 24000, 1, 5) RETURNING id
+       ), m AS (
+         INSERT INTO menu_items (cafe_id, name, price) VALUES ($1, 'Latte', 20000) RETURNING id
+       ), r AS (
+         INSERT INTO recipe_items (menu_item_id, ingredient_id, qty_per_serving)
+         SELECT m.id, i.id, 100 FROM m, i
+       )
+       INSERT INTO daily_sales (cafe_id, menu_item_id, sale_date, servings)
+       SELECT $1, m.id, s.key::date, s.value::int FROM m, jsonb_each_text($2) AS s`,
+      [guest.cafeId, JSON.stringify(sales)],
+    );
+    return guest;
+  }
+
+  test("three days of sales divide by three, not fourteen", async () => {
+    const guest = await cafeWithSales({ "2026-12-01": 100, "2026-12-02": 120, "2026-12-03": 140 });
+    expect((await list(guest))[0]).toMatchObject({ dailyUsage: 12_000, daysLeft: 2 });
+  });
+
+  test("a day without sales between two sale dates still counts as a day", async () => {
+    const guest = await cafeWithSales({ "2026-12-01": 100, "2026-12-04": 100 });
+    expect((await list(guest))[0].dailyUsage).toBe(5_000);
+  });
+
+  test("only the 14 days up to the latest sale date count", async () => {
+    // 1 December is 14 days before the 15th, so it falls just outside the window.
+    const guest = await cafeWithSales({ "2026-12-01": 9_999, "2026-12-02": 70, "2026-12-15": 70 });
+    expect((await list(guest))[0].dailyUsage).toBe(1_000);
+  });
+
+  test("an empty cafe has an empty list", async () => {
+    expect(await list(await newGuest(false))).toEqual([]);
+  });
+
+  test("a stock count is saved and logged once", async () => {
+    const before = byName(await list(other), "Susu UHT");
+    const response = await patch(other, before.id, { stockQty: 30_000 });
+    expect(response.status).toBe(200);
+    const { ingredient } = await response.json();
+    expect(ingredient).toMatchObject({ id: before.id, stockQty: 30_000, daysLeft: 2.5, status: "low" });
+    expect(Date.parse(ingredient.stockUpdatedAt)).toBeGreaterThan(Date.parse(before.stockUpdatedAt));
+
+    const { rows } = await pool.query(
+      "SELECT actor, action, detail FROM agent_logs WHERE cafe_id = $1",
+      [other.cafeId],
+    );
+    expect(rows).toEqual([
+      {
+        actor: "owner",
+        action: "update_stock",
+        detail: { ingredientId: before.id, name: "Susu UHT", from: 24_000, to: 30_000 },
+      },
+    ]);
+  });
+
+  test("an invalid count gives 400 and changes nothing", async () => {
+    const milk = byName(await list(demo), "Susu UHT");
+    for (const stockQty of [-1, 1.5, 3_000_000_000, "10", null]) {
+      expect((await patch(demo, milk.id, { stockQty })).status).toBe(400);
+    }
+    expect(byName(await list(demo), "Susu UHT").stockQty).toBe(24_000);
+  });
+
+  test("another cafe's ingredient gives 404 and stays unchanged", async () => {
+    const milk = byName(await list(demo), "Susu UHT");
+    const response = await patch(other, milk.id, { stockQty: 1 });
+    expect(response.status).toBe(404);
+    expect((await response.json()).error.code).toBe("NOT_FOUND");
+    expect(byName(await list(demo), "Susu UHT").stockQty).toBe(24_000);
+    await expect(getStock(other.cafeId, milk.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await getStock(demo.cafeId, milk.id)).map((item) => item.name)).toEqual(["Susu UHT"]);
+  });
+
+  test("no session gives 401", async () => {
+    expect((await GET(new Request(url), undefined)).status).toBe(401);
+    const id = crypto.randomUUID();
+    expect((await patch({ ...demo, headers: new Headers() }, id, { stockQty: 1 })).status).toBe(401);
+  });
+});

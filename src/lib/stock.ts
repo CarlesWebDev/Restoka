@@ -1,0 +1,105 @@
+import type { Access } from "./api";
+import { ApiError } from "./api-error";
+import { dailyUsage, daysLeft, stockStatus, type StockStatus } from "./calculations";
+import { pool, withTransaction } from "./db";
+
+export type IngredientStock = {
+  id: string;
+  name: string;
+  uom: string;
+  stockQty: number;
+  leadTimeDays: number;
+  shelfLifeDays: number;
+  dailyUsage: number | null;
+  daysLeft: number | null;
+  status: StockStatus | null;
+  stockUpdatedAt: string;
+  substitutes: {
+    ingredientId: string;
+    name: string;
+    stockQty: number;
+    ratioPercent: number;
+    note: string | null;
+  }[];
+};
+
+// Usage comes from the 14 days up to the latest sale date, not up to today, so a
+// cafe that has not entered today's sales yet still gets a fair average.
+// covered.days is how many of those days the sales span. A cafe with 3 days of
+// sales is divided by 3.
+const stockQuery = `
+  WITH sales AS (
+    SELECT menu_item_id, sale_date, servings FROM daily_sales
+    WHERE cafe_id = $1
+      AND sale_date > (SELECT max(sale_date) FROM daily_sales WHERE cafe_id = $1) - 14
+  ), covered AS (
+    SELECT max(sale_date) - min(sale_date) + 1 AS days FROM sales
+  ), used AS (
+    SELECT r.ingredient_id, sum(s.servings::float8 * r.qty_per_serving) AS qty
+    FROM sales s JOIN recipe_items r ON r.menu_item_id = s.menu_item_id
+    GROUP BY r.ingredient_id
+  )
+  SELECT i.*, coalesce(used.qty, 0) AS used_qty, coalesce(covered.days, 0) AS days,
+    (SELECT coalesce(json_agg(json_build_object(
+              'ingredientId', s.id, 'name', s.name, 'stockQty', s.stock_qty,
+              'ratioPercent', x.ratio_percent, 'note', x.note) ORDER BY s.name), '[]')
+     FROM ingredient_substitutes x JOIN ingredients s ON s.id = x.substitute_id
+     WHERE x.ingredient_id = i.id AND s.cafe_id = $1) AS substitutes
+  FROM ingredients i
+  CROSS JOIN covered
+  LEFT JOIN used ON used.ingredient_id = i.id
+  WHERE i.cafe_id = $1 AND ($2::uuid IS NULL OR i.id = $2)
+  ORDER BY i.name`;
+
+// All ingredients of the cafe, or only the one asked for.
+export async function getStock(cafeId: string, ingredientId?: string): Promise<IngredientStock[]> {
+  const { rows } = await pool.query(stockQuery, [cafeId, ingredientId ?? null]);
+  if (ingredientId && !rows[0]) throw notFound();
+  return rows.map((row) => {
+    const usage = dailyUsage(row.used_qty, row.days);
+    const days = daysLeft(row.stock_qty, usage);
+    return {
+      id: row.id,
+      name: row.name,
+      uom: row.uom,
+      stockQty: row.stock_qty,
+      leadTimeDays: row.lead_time_days,
+      shelfLifeDays: row.shelf_life_days,
+      dailyUsage: usage,
+      daysLeft: days,
+      status: stockStatus(days, row.lead_time_days),
+      stockUpdatedAt: row.stock_updated_at.toISOString(),
+      substitutes: row.substitutes,
+    };
+  });
+}
+
+// Saves a physical stock count and logs the old and new values.
+export async function setStock(
+  { cafeId }: Access,
+  ingredientId: string,
+  stockQty: number,
+): Promise<IngredientStock> {
+  await withTransaction(async (db) => {
+    // The lock keeps the logged old value right when two counts arrive together.
+    const { rows } = await db.query(
+      "SELECT name, stock_qty FROM ingredients WHERE id = $1 AND cafe_id = $2 FOR UPDATE",
+      [ingredientId, cafeId],
+    );
+    if (!rows[0]) throw notFound();
+    await db.query(
+      "UPDATE ingredients SET stock_qty = $3, stock_updated_at = now() WHERE id = $1 AND cafe_id = $2",
+      [ingredientId, cafeId, stockQty],
+    );
+    await db.query(
+      `INSERT INTO agent_logs (cafe_id, actor, action, detail)
+       VALUES ($1, 'owner', 'update_stock', $2)`,
+      [cafeId, { ingredientId, name: rows[0].name, from: rows[0].stock_qty, to: stockQty }],
+    );
+  });
+  return (await getStock(cafeId, ingredientId))[0];
+}
+
+function notFound() {
+  return new ApiError(404, "NOT_FOUND", "Bahan tidak ditemukan.");
+}
