@@ -7,6 +7,9 @@ import { pool } from "./db";
 
 export type Access = { userId: string; cafeId: string };
 
+// The second argument Next.js passes to a route handler under [id].
+export type IdContext = { params: Promise<{ id: string }> };
+
 // Fixed column names, so no caller can put its own text into the SQL below.
 const accessColumns = {
   view: "can_view",

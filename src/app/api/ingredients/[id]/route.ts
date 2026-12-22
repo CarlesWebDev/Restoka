@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { handle, parseId, readJson, requireAccess } from "@/lib/api";
+import { handle, parseId, readJson, requireAccess, type IdContext } from "@/lib/api";
 import { setStock } from "@/lib/stock";
 
 // The limit keeps the value inside a Postgres integer.
 const body = z.object({ stockQty: z.int().min(0).max(1_000_000_000) });
 
-export const PATCH = handle(async (request, { params }: { params: Promise<{ id: string }> }) => {
+export const PATCH = handle(async (request, { params }: IdContext) => {
   const access = await requireAccess(request, "ingredients", "update");
   const id = parseId((await params).id);
   const { stockQty } = await readJson(request, body);
