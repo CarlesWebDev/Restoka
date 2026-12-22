@@ -11,18 +11,18 @@ import { createStoryUser } from "./test-story";
 const url = "http://localhost:3000/api/ingredients";
 
 describe.skipIf(!testDatabaseUrl)("stock", () => {
-  type Guest = { userId: string; headers: Headers; cafeId: string };
+  type Account = { userId: string; headers: Headers; cafeId: string };
   const cleanups: (() => Promise<void>)[] = [];
-  let story: Guest; // the out-of-stock story
-  let other: Guest; // the same story in another cafe
+  let story: Account; // the out-of-stock story
+  let other: Account; // the same story in another cafe
 
-  async function newStory(): Promise<Guest> {
+  async function newStory(): Promise<Account> {
     const user = await createStoryUser();
     cleanups.push(user.cleanup);
     return user;
   }
 
-  async function newEmpty(): Promise<Guest> {
+  async function newEmpty(): Promise<Account> {
     const user = await createTestUser();
     cleanups.push(user.cleanup);
     return { ...user, cafeId: await ensureCafe({ id: user.userId }) };
@@ -35,17 +35,17 @@ describe.skipIf(!testDatabaseUrl)("stock", () => {
     for (const cleanup of cleanups) await cleanup();
   });
 
-  async function list(guest: Guest): Promise<IngredientStock[]> {
-    const response = await GET(new Request(url, { headers: guest.headers }), undefined);
+  async function list(account: Account): Promise<IngredientStock[]> {
+    const response = await GET(new Request(url, { headers: account.headers }), undefined);
     expect(response.status).toBe(200);
     return (await response.json()).ingredients;
   }
 
-  const patch = (guest: Guest, id: string, body: unknown) =>
+  const patch = (account: Account, id: string, body: unknown) =>
     PATCH(
       new Request(`${url}/${id}`, {
         method: "PATCH",
-        headers: guest.headers,
+        headers: account.headers,
         body: JSON.stringify(body),
       }),
       { params: Promise.resolve({ id }) },
@@ -92,33 +92,33 @@ describe.skipIf(!testDatabaseUrl)("stock", () => {
 
   // A cafe with one ingredient (100 ml per serving) and the given sales.
   async function cafeWithSales(sales: Record<string, number>) {
-    const guest = await newEmpty();
-    const milk = await createIngredient(guest.cafeId, {
+    const account = await newEmpty();
+    const milk = await createIngredient(account.cafeId, {
       name: "Susu", uom: "ml", stockQty: 24_000, leadTimeDays: 1, shelfLifeDays: 5,
     });
-    const latte = await createMenuItem(guest.cafeId, {
+    const latte = await createMenuItem(account.cafeId, {
       name: "Latte", price: 20_000, recipe: [{ ingredientId: milk, qtyPerServing: 100 }],
     });
     for (const [date, servings] of Object.entries(sales)) {
-      await saveSales(guest.cafeId, { date, sales: [{ menuItemId: latte.id, servings }] });
+      await saveSales(account.cafeId, { date, sales: [{ menuItemId: latte.id, servings }] });
     }
-    return guest;
+    return account;
   }
 
   test("three days of sales divide by three, not fourteen", async () => {
-    const guest = await cafeWithSales({ "2026-12-01": 100, "2026-12-02": 120, "2026-12-03": 140 });
-    expect((await list(guest))[0]).toMatchObject({ dailyUsage: 12_000, daysLeft: 2 });
+    const account = await cafeWithSales({ "2026-12-01": 100, "2026-12-02": 120, "2026-12-03": 140 });
+    expect((await list(account))[0]).toMatchObject({ dailyUsage: 12_000, daysLeft: 2 });
   });
 
   test("a day without sales between two sale dates still counts as a day", async () => {
-    const guest = await cafeWithSales({ "2026-12-01": 100, "2026-12-04": 100 });
-    expect((await list(guest))[0].dailyUsage).toBe(5_000);
+    const account = await cafeWithSales({ "2026-12-01": 100, "2026-12-04": 100 });
+    expect((await list(account))[0].dailyUsage).toBe(5_000);
   });
 
   test("only the 14 days up to the latest sale date count", async () => {
     // 1 December is 14 days before the 15th, so it falls just outside the window.
-    const guest = await cafeWithSales({ "2026-12-01": 9_999, "2026-12-02": 70, "2026-12-15": 70 });
-    expect((await list(guest))[0].dailyUsage).toBe(1_000);
+    const account = await cafeWithSales({ "2026-12-01": 9_999, "2026-12-02": 70, "2026-12-15": 70 });
+    expect((await list(account))[0].dailyUsage).toBe(1_000);
   });
 
   test("an empty cafe has an empty list", async () => {

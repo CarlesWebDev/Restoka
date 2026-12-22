@@ -22,8 +22,8 @@ afterAll(async () => {
 });
 
 test.skipIf(!testDatabaseUrl)("from an out-of-stock order to a sent replacement", async () => {
-  const guest = await createStoryUser();
-  cleanups.push(guest.cleanup);
+  const account = await createStoryUser();
+  cleanups.push(account.cleanup);
   const base = "http://localhost:3000/api";
   type Context = { params: Promise<{ id: string }> };
   type Route = (request: Request, context: Context) => Promise<Response>;
@@ -32,7 +32,7 @@ test.skipIf(!testDatabaseUrl)("from an out-of-stock order to a sent replacement"
     const response = await route(
       new Request(`${base}/${path}`, {
         method: body === undefined ? "GET" : "POST",
-        headers: guest.headers,
+        headers: account.headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
       { params: Promise.resolve({ id: id ?? "" }) },
@@ -53,9 +53,9 @@ test.skipIf(!testDatabaseUrl)("from an out-of-stock order to a sent replacement"
   await call(outOfStockRoute, `purchase-orders/${old.id}/out-of-stock`, old.id, { version: old.version });
 
   // 3. The agent works through the supplier message with its tools.
-  const cafeId = guest.cafeId;
+  const cafeId = account.cafeId;
   const run = await startAgentRun(
-    { userId: guest.userId, cafeId },
+    { userId: account.userId, cafeId },
     { supplierMessage: "Maaf kak, susu UHT lagi kosong sampai minggu depan.", sourceOrderId: old.id },
   );
   await logTool(run, "check_stock", { ingredientId: milk.id }, () => getStock(cafeId, milk.id));

@@ -14,10 +14,10 @@ import { createStoryUser } from "./test-story";
 const url = "http://localhost:3000/api/purchase-orders";
 
 describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
-  type Guest = Awaited<ReturnType<typeof createStoryUser>>;
+  type Account = Awaited<ReturnType<typeof createStoryUser>>;
   const cleanups: (() => Promise<void>)[] = [];
-  let owner: Guest;
-  let stranger: Guest;
+  let owner: Account;
+  let stranger: Account;
 
   beforeAll(async () => {
     [owner, stranger] = await Promise.all(
@@ -34,11 +34,11 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
 
   type Route = (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response>;
 
-  async function call(route: Route, id: string, body?: unknown, guest = owner) {
+  async function call(route: Route, id: string, body?: unknown, account = owner) {
     const response = await route(
       new Request(`${url}/${id}`, {
         method: body === undefined ? "GET" : "POST",
-        headers: guest.headers,
+        headers: account.headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
       { params: Promise.resolve({ id }) },
@@ -53,7 +53,7 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
   };
 
   // A draft to Supplier B for 36 L of milk, optionally replacing another order.
-  async function draft(guest = owner, replacesOrderId: string | null = null): Promise<string> {
+  async function draft(account = owner, replacesOrderId: string | null = null): Promise<string> {
     const { rows } = await pool.query(
       `WITH o AS (
          INSERT INTO purchase_orders (cafe_id, supplier_id, shipping_cost, replaces_order_id)
@@ -66,7 +66,7 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
          JOIN ingredients i ON i.id = p.ingredient_id AND i.name = 'Susu UHT'
        )
        SELECT id FROM o`,
-      [guest.cafeId, replacesOrderId],
+      [account.cafeId, replacesOrderId],
     );
     return rows[0].id;
   }
@@ -82,7 +82,7 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
   }
 
   // The story's order to Supplier C, which starts as sent.
-  const sentOrderId = async (guest = owner) => guest.story.sentOrderId;
+  const sentOrderId = async (account = owner) => account.story.sentOrderId;
 
   test("an order shows its items and total with shipping", async () => {
     const id = await draft();

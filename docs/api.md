@@ -4,7 +4,7 @@ Contract between the backend, the UI, and the agent. Every endpoint below is bui
 
 ## Basics
 
-- Every endpoint needs a session cookie from better-auth (Google or guest). The first request creates the user's cafe: a simulated one for a guest, an empty one for a Google user.
+- Every endpoint needs a session cookie from better-auth (Google, or email and password). The first request creates the user's cafe, empty and named "Kafe Saya".
 - Send and receive JSON. Field names are camelCase.
 - Quantities are integers in the ingredient's unit (`ml`, `gram`, or `pcs`). Money is whole rupiah. `dailyUsage`, `daysLeft`, and `costPerUnit` can have decimals.
 - Times are ISO 8601 in UTC. Show them in the user's time zone.
@@ -26,7 +26,6 @@ Every error has this shape. `message` is Indonesian and safe to show to the user
 | 404 | `NOT_FOUND` | It does not exist, or belongs to another cafe | Show a not-found state |
 | 409 | `ORDER_CHANGED` | The `version` sent is not the latest | Load the order again and ask the owner to check it |
 | 409 | `ORDER_STATUS_INVALID` | The order's status does not allow this action | Load the order again |
-| 409 | `NOT_DEMO` | Reset was called on a real cafe | Hide the reset button when `isDemo` is false |
 | 409 | `NAME_TAKEN` | The cafe already has an ingredient, supplier, or menu item with this name | Show the message next to the name field |
 | 429 | `AGENT_LIMIT` | The AI usage limit is reached | Show the message |
 | 500 | `INTERNAL` | Server error | Offer to try again |
@@ -114,11 +113,11 @@ Response: `{ "ingredient": { ... } }`.
 
 ## Cafe data
 
-For an owner who enters their own data. A guest's demo cafe can be edited the same way.
+The owner enters their own data here.
 
 ### GET /api/cafe, PATCH /api/cafe
 
-`{ "cafe": { "id": "…", "name": "Kafe Saya", "isDemo": false } }`. PATCH takes `{ "name": "Kopi Pagi" }`. Access: `ingredients`, view or update.
+`{ "cafe": { "id": "…", "name": "Kafe Saya" } }`. PATCH takes `{ "name": "Kopi Pagi" }`. Access: `ingredients`, view or update.
 
 ### GET /api/suppliers, POST /api/suppliers, PATCH /api/suppliers/[id]
 
@@ -413,13 +412,3 @@ For Fabian's AI SDK tools. These are TypeScript functions, not HTTP endpoints. W
 Errors are `ApiError` with the codes above: `NOT_FOUND` for an id outside the cafe, `INVALID_INPUT` for anything else the model got wrong. Return the message to the model so it can correct itself.
 
 The expected story: the owner marks C's order out of stock, then sends the supplier message. The agent checks milk, compares suppliers without C, proposes B (recommended) and A, and drafts B. B costs Rp717,000 with no waste; A costs Rp1,080,000 and wastes 12 L.
-
-## Demo
-
-### POST /api/demo/reset
-
-Restores the simulated cafe. No request body. Access: `ingredients`, update. Errors: 409 `NOT_DEMO`. All ids change, so load every screen again.
-
-```json
-{ "cafe": { "id": "77777777-7777-4777-8777-777777777777", "name": "Kafe Contoh", "isDemo": true } }
-```

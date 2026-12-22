@@ -126,7 +126,6 @@ CREATE TABLE cafes (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id    text NOT NULL UNIQUE REFERENCES "user" (id) ON DELETE CASCADE,
   name       text NOT NULL,
-  is_demo    boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 

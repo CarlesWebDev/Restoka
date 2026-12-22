@@ -23,14 +23,14 @@ BEGIN
 END $$;
 
 INSERT INTO "user" (id, name, email, "emailVerified") VALUES
-  ('test-guest', 'Tamu', 'guest@example.test', false),
+  ('test-former', 'Pemilik lama', 'former@example.test', true),
   ('test-owner', 'Pemilik', 'owner@example.test', true);
 
 DO $$
 DECLARE
   cafe uuid; milk uuid; sup uuid; po uuid; empty_po uuid; prop uuid; opt uuid; v integer; n integer;
 BEGIN
-  INSERT INTO cafes (user_id, name, is_demo) VALUES ('test-guest', 'Kafe Uji', true) RETURNING id INTO cafe;
+  INSERT INTO cafes (user_id, name) VALUES ('test-former', 'Kafe Uji') RETURNING id INTO cafe;
   INSERT INTO ingredients (cafe_id, name, uom, stock_qty, lead_time_days, shelf_life_days)
     VALUES (cafe, 'Susu UHT', 'ml', 24000, 1, 5) RETURNING id INTO milk;
   INSERT INTO suppliers (cafe_id, name, phone) VALUES (cafe, 'Pemasok A', '6281200000001') RETURNING id INTO sup;
@@ -56,18 +56,18 @@ BEGIN
   -- RBAC: the same lookup the API will use.
   PERFORM pg_temp.must_be('a new user is an owner and may approve orders',
     (SELECT a.can_approve FROM "user" u JOIN master_access a ON a.role = u.role
-      WHERE u.id = 'test-guest' AND a.menu = 'purchase_orders'));
+      WHERE u.id = 'test-former' AND a.menu = 'purchase_orders'));
   INSERT INTO master_role (code, label) VALUES ('test-role', 'Uji');
-  UPDATE "user" SET role = 'test-role' WHERE id = 'test-guest';
+  UPDATE "user" SET role = 'test-role' WHERE id = 'test-former';
   PERFORM pg_temp.must_be('a role without access rows may do nothing',
-    NOT EXISTS (SELECT 1 FROM "user" u JOIN master_access a ON a.role = u.role WHERE u.id = 'test-guest'));
+    NOT EXISTS (SELECT 1 FROM "user" u JOIN master_access a ON a.role = u.role WHERE u.id = 'test-former'));
   INSERT INTO master_access (role, menu, can_view) VALUES ('test-role', 'purchase_orders', true);
   PERFORM pg_temp.must_be('access not granted defaults to false',
     (SELECT can_view AND NOT (can_create OR can_update OR can_delete OR can_approve)
        FROM master_access WHERE role = 'test-role'));
   PERFORM pg_temp.must_fail('a role in use cannot be deleted', 'DELETE FROM master_role WHERE code = ''test-role''');
-  PERFORM pg_temp.must_fail('unknown role is rejected', 'UPDATE "user" SET role = ''x'' WHERE id = ''test-guest''');
-  UPDATE "user" SET role = 'owner' WHERE id = 'test-guest';
+  PERFORM pg_temp.must_fail('unknown role is rejected', 'UPDATE "user" SET role = ''x'' WHERE id = ''test-former''');
+  UPDATE "user" SET role = 'owner' WHERE id = 'test-former';
   DELETE FROM master_role WHERE code = 'test-role';
   PERFORM pg_temp.must_be('deleting a role removes its access',
     NOT EXISTS (SELECT 1 FROM master_access WHERE role = 'test-role'));
@@ -75,11 +75,11 @@ BEGIN
   PERFORM pg_temp.must_fail('old price cannot be updated',
     format('UPDATE supplier_prices SET price_per_pack = 1 WHERE supplier_id = %L', sup));
   PERFORM pg_temp.must_fail('order cannot be created as approved',
-    format('INSERT INTO purchase_orders (cafe_id, supplier_id, status, approved_by) VALUES (%L, %L, ''approved'', ''test-guest'')', cafe, sup));
+    format('INSERT INTO purchase_orders (cafe_id, supplier_id, status, approved_by) VALUES (%L, %L, ''approved'', ''test-former'')', cafe, sup));
 
   INSERT INTO purchase_orders (cafe_id, supplier_id) VALUES (cafe, sup) RETURNING id INTO empty_po;
   PERFORM pg_temp.must_fail('order without items cannot be approved',
-    format('UPDATE purchase_orders SET status = ''approved'', approved_by = ''test-guest'' WHERE id = %L', empty_po));
+    format('UPDATE purchase_orders SET status = ''approved'', approved_by = ''test-former'' WHERE id = %L', empty_po));
 
   INSERT INTO purchase_orders (cafe_id, supplier_id) VALUES (cafe, sup) RETURNING id INTO po;
   INSERT INTO purchase_order_items VALUES (po, milk, 1000, 60, 18000);
@@ -93,11 +93,11 @@ BEGIN
   -- Stale version: the API's approve query must match zero rows.
   SELECT version INTO v FROM purchase_orders WHERE id = po;
   UPDATE purchase_order_items SET packs = 61 WHERE purchase_order_id = po;
-  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-guest' WHERE id = po AND version = v;
+  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-former' WHERE id = po AND version = v;
   GET DIAGNOSTICS n = ROW_COUNT;
   PERFORM pg_temp.must_be('stale version approves nothing', n = 0);
 
-  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-guest' WHERE id = po AND version = v + 1;
+  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-former' WHERE id = po AND version = v + 1;
   PERFORM pg_temp.must_be('current version approves',
     (SELECT status = 'approved' AND approved_at IS NOT NULL FROM purchase_orders WHERE id = po));
 
@@ -106,12 +106,12 @@ BEGIN
     (SELECT status = 'draft' AND version = v + 2 AND approved_by IS NULL AND approved_at IS NULL
        FROM purchase_orders WHERE id = po));
 
-  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-guest' WHERE id = po;
+  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-former' WHERE id = po;
   UPDATE purchase_orders SET note = 'Antar pagi' WHERE id = po;
   PERFORM pg_temp.must_be('order edit returns the order to draft',
     (SELECT status = 'draft' AND approved_at IS NULL FROM purchase_orders WHERE id = po));
 
-  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-guest' WHERE id = po;
+  UPDATE purchase_orders SET status = 'approved', approved_by = 'test-former' WHERE id = po;
   UPDATE purchase_orders SET status = 'sent' WHERE id = po;
   PERFORM pg_temp.must_fail('sent order cannot be edited',
     format('UPDATE purchase_orders SET note = ''x'' WHERE id = %L', po));
@@ -135,13 +135,13 @@ BEGIN
   INSERT INTO purchase_orders (cafe_id, supplier_id, proposal_option_id, replaces_order_id) VALUES (cafe, sup, opt, po);
   INSERT INTO agent_logs (cafe_id, proposal_id, purchase_order_id, actor, action) VALUES (cafe, prop, po, 'owner', 'approve_order');
 
-  -- Account linking: move the cafe, then better-auth deletes the guest.
+  -- The cafe moves to another account, then the old account is deleted.
   UPDATE cafes SET user_id = 'test-owner' WHERE id = cafe;
-  DELETE FROM "user" WHERE id = 'test-guest';
-  PERFORM pg_temp.must_be('cafe and approval proof survive account linking',
+  DELETE FROM "user" WHERE id = 'test-former';
+  PERFORM pg_temp.must_be('cafe and approval proof survive deleting the old account',
     (SELECT approved_by IS NULL AND approved_at IS NOT NULL FROM purchase_orders WHERE id = po));
 
-  -- Demo reset: deleting the cafe removes everything, sent orders included.
+  -- Deleting a cafe removes everything, sent orders included.
   -- IMMEDIATE runs the deferred checks now instead of at COMMIT.
   BEGIN
     DELETE FROM cafes WHERE id = cafe;

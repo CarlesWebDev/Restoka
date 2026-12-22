@@ -15,33 +15,33 @@ import { createStoryUser } from "./test-story";
 const message = "Maaf kak, susu UHT lagi kosong sampai minggu depan.";
 
 describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
-  type Guest = Awaited<ReturnType<typeof createStoryUser>> & Access;
+  type Account = Awaited<ReturnType<typeof createStoryUser>> & Access;
   const cleanups: (() => Promise<void>)[] = [];
-  let owner: Guest;
-  let stranger: Guest;
+  let owner: Account;
+  let stranger: Account;
 
-  async function newGuest(): Promise<Guest> {
+  async function newAccount(): Promise<Account> {
     const user = await createStoryUser();
     cleanups.push(user.cleanup);
     return user;
   }
 
   beforeAll(async () => {
-    [owner, stranger] = await Promise.all([newGuest(), newGuest()]);
+    [owner, stranger] = await Promise.all([newAccount(), newAccount()]);
   }, 30_000); // building each story takes many database round trips
   afterAll(async () => {
     for (const cleanup of cleanups) await cleanup();
   });
 
-  const ids = async (guest: Guest) => ({ ...guest.story, sent_order: guest.story.sentOrderId });
+  const ids = async (account: Account) => ({ ...account.story, sent_order: account.story.sentOrderId });
 
   const count = async (sql: string, ...values: unknown[]) =>
     (await pool.query(sql, values)).rowCount;
 
   // The out-of-stock story: B is recommended, A is the alternative.
-  async function milkProposal(guest = owner, run?: AgentRun) {
-    const id = await ids(guest);
-    run ??= await startAgentRun(guest, { supplierMessage: message, sourceOrderId: id.sent_order });
+  async function milkProposal(account = owner, run?: AgentRun) {
+    const id = await ids(account);
+    run ??= await startAgentRun(account, { supplierMessage: message, sourceOrderId: id.sent_order });
     const input: ProposalInput = {
       ingredientId: id.milk,
       type: "out_of_stock",
@@ -254,9 +254,9 @@ describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
       ingredientName: "Susu UHT",
     });
 
-    const detail = (guest: Guest) =>
+    const detail = (account: Account) =>
       proposalRoute(
-        new Request(`http://localhost:3000/api/proposals/${proposal.proposalId}`, { headers: guest.headers }),
+        new Request(`http://localhost:3000/api/proposals/${proposal.proposalId}`, { headers: account.headers }),
         { params: Promise.resolve({ id: proposal.proposalId }) },
       );
     const mine = await (await detail(owner)).json();
@@ -290,13 +290,13 @@ describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
   });
 
   test("the usage limit holds", async () => {
-    const guest = await newGuest();
+    const account = await newAccount();
     await pool.query(
       `INSERT INTO agent_logs (cafe_id, actor, action)
        SELECT $1, 'agent', 'agent_run' FROM generate_series(1, $2)`,
-      [guest.cafeId, AGENT_RUNS_PER_CAFE],
+      [account.cafeId, AGENT_RUNS_PER_CAFE],
     );
-    await expect(startAgentRun(guest, { supplierMessage: message })).rejects.toMatchObject({
+    await expect(startAgentRun(account, { supplierMessage: message })).rejects.toMatchObject({
       status: 429,
       code: "AGENT_LIMIT",
     });

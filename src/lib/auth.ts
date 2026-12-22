@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { anonymous, emailOTP } from "better-auth/plugins";
+import { emailOTP } from "better-auth/plugins";
 import { pool } from "./db";
 import { sendMail } from "./mail";
 
@@ -37,20 +37,6 @@ export const auth = betterAuth({
           subject,
           text: `Kode kamu: ${otp}. Berlaku 5 menit. Abaikan email ini kalau kamu tidak memintanya.`,
         });
-      },
-    }),
-    // "Coba Demo": a guest gets a real user row and session without signing up.
-    anonymous({
-      // Runs when a guest signs in with Google. Better-auth deletes the guest
-      // right after, which would delete the demo cafe too, so move it first.
-      // A user who already has a cafe keeps that one.
-      onLinkAccount: async ({ anonymousUser, newUser }) => {
-        await pool.query(
-          `UPDATE cafes SET user_id = $1
-           WHERE user_id = $2
-             AND NOT EXISTS (SELECT 1 FROM cafes WHERE user_id = $1)`,
-          [newUser.user.id, anonymousUser.user.id],
-        );
       },
     }),
   ],

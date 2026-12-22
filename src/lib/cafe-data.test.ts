@@ -16,30 +16,30 @@ import { createStoryUser, jakartaDate } from "./test-story";
 
 type Context = { params: Promise<{ id: string }> };
 type Route = (request: Request, context: Context) => Promise<Response>;
-type Guest = { userId: string; headers: Headers; cafeId: string };
+type Account = { userId: string; headers: Headers; cafeId: string };
 
 describe.skipIf(!testDatabaseUrl)("cafe data input", () => {
   const cleanups: (() => Promise<void>)[] = [];
-  let owner: Guest; // an email user, so the cafe starts empty
-  let stranger: Guest; // a full cafe whose ids must stay out of reach
+  let owner: Account; // an email user, so the cafe starts empty
+  let stranger: Account; // a full cafe whose ids must stay out of reach
 
-  async function newOwner(): Promise<Guest> {
+  async function newOwner(): Promise<Account> {
     const user = await createTestUser();
     cleanups.push(user.cleanup);
     return { ...user, cafeId: await ensureCafe({ id: user.userId }) };
   }
 
-  async function newStory(): Promise<Guest> {
+  async function newStory(): Promise<Account> {
     const user = await createStoryUser();
     cleanups.push(user.cleanup);
     return user;
   }
 
-  async function call(guest: Guest, route: Route, method: string, body?: unknown, id = "", query = "") {
+  async function call(account: Account, route: Route, method: string, body?: unknown, id = "", query = "") {
     const response = await route(
       new Request(`http://localhost:3000/api/x${query}`, {
         method,
-        headers: guest.headers,
+        headers: account.headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
       { params: Promise.resolve({ id }) },
@@ -57,8 +57,8 @@ describe.skipIf(!testDatabaseUrl)("cafe data input", () => {
   });
 
   let ingredientSeq = 0;
-  async function addIngredient(guest = owner, extra: object = {}) {
-    const { status, json } = await call(guest, postIngredient as Route, "POST", {
+  async function addIngredient(account = owner, extra: object = {}) {
+    const { status, json } = await call(account, postIngredient as Route, "POST", {
       name: `Bahan ${++ingredientSeq}`,
       uom: "ml",
       stockQty: 5_000,

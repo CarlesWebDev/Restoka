@@ -67,8 +67,8 @@ const notFound = () => new ApiError(404, "NOT_FOUND", "Data tidak ditemukan.");
 // ------------------------------------------------------------------ Cafe
 
 export async function getCafe(cafeId: string) {
-  const { rows } = await pool.query("SELECT id, name, is_demo FROM cafes WHERE id = $1", [cafeId]);
-  return { id: rows[0].id as string, name: rows[0].name as string, isDemo: rows[0].is_demo as boolean };
+  const { rows } = await pool.query("SELECT id, name FROM cafes WHERE id = $1", [cafeId]);
+  return { id: rows[0].id as string, name: rows[0].name as string };
 }
 
 export async function renameCafe(cafeId: string, newName: string) {
