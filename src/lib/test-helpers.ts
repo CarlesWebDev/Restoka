@@ -32,3 +32,41 @@ export async function createGuest() {
     },
   };
 }
+
+// A verified email user, signed up and signed in through the real auth handler.
+// Call cleanup when done: deleting the user also deletes the cafe and its data.
+export async function createTestUser() {
+  const { auth } = await import("./auth");
+  const { pool } = await import("./db");
+  const email = `test-${crypto.randomUUID()}@restoka.test`;
+  const password = "test-password-123";
+  const post = (path: string, body: object) =>
+    auth.handler(
+      new Request(`http://localhost:3000/api/auth${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  const signUp = await post("/sign-up/email", { name: "Pemilik Uji", email, password });
+  if (!signUp.ok) throw new Error(`Sign-up failed with status ${signUp.status}`);
+  await pool.query(`UPDATE "user" SET "emailVerified" = true WHERE email = $1`, [email]);
+  const signIn = await post("/sign-in/email", { email, password });
+  if (!signIn.ok) throw new Error(`Sign-in failed with status ${signIn.status}`);
+
+  const { user } = await signIn.json();
+  const cookie = signIn.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const userId = user.id as string;
+  return {
+    userId,
+    email,
+    password,
+    headers: new Headers({ cookie, "content-type": "application/json" }),
+    cleanup: async () => {
+      await pool.query(`DELETE FROM "user" WHERE id = $1`, [userId]);
+      // Codes are keyed by email, not by user, so they are not deleted with the user.
+      await pool.query("DELETE FROM verification WHERE identifier LIKE $1", [`%${email}%`]);
+    },
+  };
+}
