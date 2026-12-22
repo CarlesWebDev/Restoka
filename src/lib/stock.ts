@@ -1,5 +1,5 @@
 import type { Access } from "./api";
-import { ApiError } from "./api-error";
+import { ApiError, checkName } from "./api-error";
 import {
   dailyUsage,
   daysLeft,
@@ -9,6 +9,7 @@ import {
   stockStatus,
   type StockStatus,
 } from "./calculations";
+import type { IngredientChanges } from "./cafe-data";
 import { pool, withTransaction } from "./db";
 
 export type IngredientStock = {
@@ -82,29 +83,37 @@ export async function getStock(cafeId: string, ingredientId?: string): Promise<I
   });
 }
 
-// Saves a physical stock count and logs the old and new values.
-export async function setStock(
+// Saves the fields sent. A stock count also logs the old and new values.
+export async function updateIngredient(
   { cafeId }: Access,
   ingredientId: string,
-  stockQty: number,
+  changes: IngredientChanges,
 ): Promise<IngredientStock> {
-  await withTransaction(async (db) => {
-    // The lock keeps the logged old value right when two counts arrive together.
-    const { rows } = await db.query(
-      "SELECT name, stock_qty FROM ingredients WHERE id = $1 AND cafe_id = $2 FOR UPDATE",
-      [ingredientId, cafeId],
-    );
-    if (!rows[0]) throw notFound();
-    await db.query(
-      "UPDATE ingredients SET stock_qty = $3, stock_updated_at = now() WHERE id = $1 AND cafe_id = $2",
-      [ingredientId, cafeId, stockQty],
-    );
-    await db.query(
-      `INSERT INTO agent_logs (cafe_id, actor, action, detail)
-       VALUES ($1, 'owner', 'update_stock', $2)`,
-      [cafeId, { ingredientId, name: rows[0].name, from: rows[0].stock_qty, to: stockQty }],
-    );
-  });
+  const { name, stockQty, leadTimeDays, shelfLifeDays } = changes;
+  await checkName(() =>
+    withTransaction(async (db) => {
+      // The lock keeps the logged old value right when two counts arrive together.
+      const { rows } = await db.query(
+        "SELECT stock_qty FROM ingredients WHERE id = $1 AND cafe_id = $2 FOR UPDATE",
+        [ingredientId, cafeId],
+      );
+      if (!rows[0]) throw notFound();
+      const updated = await db.query(
+        `UPDATE ingredients SET name = coalesce($3, name), stock_qty = coalesce($4::int, stock_qty),
+           lead_time_days = coalesce($5::int, lead_time_days),
+           shelf_life_days = coalesce($6::int, shelf_life_days),
+           stock_updated_at = CASE WHEN $4::int IS NULL THEN stock_updated_at ELSE now() END
+         WHERE id = $1 AND cafe_id = $2 RETURNING name`,
+        [ingredientId, cafeId, name ?? null, stockQty ?? null, leadTimeDays ?? null, shelfLifeDays ?? null],
+      );
+      if (stockQty === undefined) return;
+      await db.query(
+        `INSERT INTO agent_logs (cafe_id, actor, action, detail)
+         VALUES ($1, 'owner', 'update_stock', $2)`,
+        [cafeId, { ingredientId, name: updated.rows[0].name, from: rows[0].stock_qty, to: stockQty }],
+      );
+    }),
+  );
   return (await getStock(cafeId, ingredientId))[0];
 }
 

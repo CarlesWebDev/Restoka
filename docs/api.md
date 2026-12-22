@@ -27,6 +27,7 @@ Every error has this shape. `message` is Indonesian and safe to show to the user
 | 409 | `ORDER_CHANGED` | The `version` sent is not the latest | Load the order again and ask the owner to check it |
 | 409 | `ORDER_STATUS_INVALID` | The order's status does not allow this action | Load the order again |
 | 409 | `NOT_DEMO` | Reset was called on a real cafe | Hide the reset button when `isDemo` is false |
+| 409 | `NAME_TAKEN` | The cafe already has an ingredient, supplier, or menu item with this name | Show the message next to the name field |
 | 429 | `AGENT_LIMIT` | The AI usage limit is reached | Show the message |
 | 500 | `INTERNAL` | Server error | Offer to try again |
 
@@ -91,15 +92,94 @@ Access: `ingredients`, view.
 
 `dailyUsage`, `daysLeft`, and `status` are `null` when the ingredient has no sales to estimate from. `ratioPercent` is the substitute quantity needed per 100 units of the original.
 
+### POST /api/ingredients
+
+Adds an ingredient. Access: `ingredients`, create. Errors: 409 `NAME_TAKEN`. `uom` is `ml`, `gram`, or `pcs` and cannot change later. `leadTimeDays` is 0 to 365; `shelfLifeDays` is 1 to 3650.
+
+```json
+{ "name": "Susu UHT", "uom": "ml", "stockQty": 24000, "leadTimeDays": 1, "shelfLifeDays": 5 }
+```
+
+Response 201: `{ "ingredient": { ... } }`, with the same fields as one item in the list.
+
 ### PATCH /api/ingredients/[id]
 
-Saves a physical stock count. Access: `ingredients`, update. Errors: 404.
+Changes an ingredient. Send only the fields that changed, at least one of `name`, `stockQty`, `leadTimeDays`, `shelfLifeDays`. A `stockQty` is a physical stock count and is written to the agent log. Access: `ingredients`, update. Errors: 404, 409 `NAME_TAKEN`.
 
 ```json
 { "stockQty": 30000 }
 ```
 
-Response: `{ "ingredient": { ... } }`, with the same fields as one item in the list.
+Response: `{ "ingredient": { ... } }`.
+
+## Cafe data
+
+For an owner who enters their own data. A guest's demo cafe can be edited the same way.
+
+### GET /api/cafe, PATCH /api/cafe
+
+`{ "cafe": { "id": "…", "name": "Kafe Saya", "isDemo": false } }`. PATCH takes `{ "name": "Kopi Pagi" }`. Access: `ingredients`, view or update.
+
+### GET /api/suppliers, POST /api/suppliers, PATCH /api/suppliers/[id]
+
+Access: `suppliers`, view, create, or update. Errors: 404, 409 `NAME_TAKEN`. PATCH takes any of the POST fields. `phone` may be written as `0812-3456-7890` or `+62 812 3456 7890`; it is stored as `6281234567890`.
+
+```json
+{ "name": "Pemasok B", "phone": "0812-3456-7890", "shippingCost": 15000 }
+```
+
+Response: `{ "supplier": { ... } }` (201 for POST), and the list is `{ "suppliers": [ ... ] }`. `prices` holds the latest price per ingredient.
+
+```json
+{
+  "supplier": {
+    "id": "44444444-4444-4444-8444-44444444444b",
+    "name": "Pemasok B",
+    "phone": "6281234567890",
+    "shippingCost": 15000,
+    "prices": [
+      {
+        "ingredientId": "11111111-1111-4111-8111-111111111111",
+        "ingredientName": "Susu UHT",
+        "packSize": 1000,
+        "pricePerPack": 19500,
+        "minOrderPacks": 1,
+        "effectiveAt": "2026-12-28T02:00:00.000+00:00"
+      }
+    ]
+  }
+}
+```
+
+### POST /api/suppliers/[id]/prices
+
+Saves the supplier's current price for one ingredient. Each call adds a row, so earlier proposals keep the price they used. `packSize` is in the ingredient's unit. Access: `suppliers`, update. Errors: 404. Response 201: `{ "supplier": { ... } }`.
+
+```json
+{ "ingredientId": "11111111-1111-4111-8111-111111111111", "packSize": 1000, "pricePerPack": 19500, "minOrderPacks": 1 }
+```
+
+### GET /api/menu-items, POST /api/menu-items, PATCH /api/menu-items/[id]
+
+Access: `menu_items`, view, create, or update. Errors: 404, 409 `NAME_TAKEN`. `recipe` lists each ingredient once, with `qtyPerServing` in its unit. Sending `recipe` replaces the whole recipe. PATCH takes any of the POST fields.
+
+```json
+{ "name": "Kopi Susu", "price": 22000, "recipe": [{ "ingredientId": "11111111-1111-4111-8111-111111111111", "qtyPerServing": 200 }] }
+```
+
+Response: `{ "menuItem": { ... } }` (201 for POST), and the list is `{ "menuItems": [ ... ] }`. Each recipe line also has `name` and `uom`.
+
+### GET /api/sales, PUT /api/sales
+
+Servings sold per menu item per day. Usage estimates come from these. Access: `sales`, view or update. Errors: 404, and 400 for a date after today in Indonesia.
+
+PUT saves one day. Saving the same `date` again replaces the whole day, so send every menu item sold that day.
+
+```json
+{ "date": "2026-12-28", "sales": [{ "menuItemId": "55555555-5555-4555-8555-555555555555", "servings": 40 }] }
+```
+
+The response repeats the request. GET returns the last 14 days, newest first: `{ "sales": [{ "date": "2026-12-28", "menuItemId": "…", "servings": 40 }] }`.
 
 ## Proposals
 

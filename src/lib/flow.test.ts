@@ -116,4 +116,4 @@ test.skipIf(!testDatabaseUrl)("from an out-of-stock order to a sent replacement"
     "send_order",
     "approve_order",
   ]);
-});
+}, 30_000); // about 20 database round trips, so the 5 s default is too tight

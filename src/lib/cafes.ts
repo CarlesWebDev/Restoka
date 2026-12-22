@@ -39,33 +39,36 @@ async function insertCafe(db: PoolClient, userId: string, name: string, isDemo: 
   return { id: existing.rows[0].id as string, isNew: false };
 }
 
-// Puts the demo data back. The cafe row stays, and so do the agent_run logs: the
-// AI usage limit counts them, so a reset must not refill the limit.
+// Puts the demo data back.
 export async function resetDemoCafe(userId: string): Promise<Cafe> {
   return withTransaction(async (db) => {
-    const { rows } = await db.query(
-      "SELECT id, is_demo FROM cafes WHERE user_id = $1 FOR UPDATE",
-      [userId],
-    );
-    if (!rows[0]) throw new ApiError(404, "NOT_FOUND", "Data tidak ditemukan.");
-    if (!rows[0].is_demo) {
-      throw new ApiError(409, "NOT_DEMO", "Hanya kafe demo yang bisa diatur ulang.");
-    }
-    const cafeId: string = rows[0].id;
-
-    await db.query("DELETE FROM agent_logs WHERE cafe_id = $1 AND action <> 'agent_run'", [cafeId]);
-    await db.query(
-      "UPDATE agent_logs SET proposal_id = NULL, purchase_order_id = NULL WHERE cafe_id = $1",
-      [cafeId],
-    );
-    // Sales, recipes, prices, substitutes, options, and order items cascade.
-    for (const table of ["purchase_orders", "proposals", "menu_items", "suppliers", "ingredients"]) {
-      await db.query(`DELETE FROM ${table} WHERE cafe_id = $1`, [cafeId]);
-    }
+    const cafeId = await clearDemoCafe(db, userId);
     await db.query("UPDATE cafes SET name = $2 WHERE id = $1", [cafeId, demo.DEMO_CAFE_NAME]);
     await seedDemoData(db, cafeId, userId);
     return { id: cafeId, name: demo.DEMO_CAFE_NAME, isDemo: true };
   });
+}
+
+// Deletes the demo data. The cafe row stays, and so do the agent_run logs: the AI
+// usage limit counts them, so a reset must not refill the limit.
+async function clearDemoCafe(db: PoolClient, userId: string): Promise<string> {
+  const { rows } = await db.query("SELECT id, is_demo FROM cafes WHERE user_id = $1 FOR UPDATE", [
+    userId,
+  ]);
+  if (!rows[0]) throw new ApiError(404, "NOT_FOUND", "Data tidak ditemukan.");
+  if (!rows[0].is_demo) throw new ApiError(409, "NOT_DEMO", "Ini bukan kafe demo.");
+  const cafeId: string = rows[0].id;
+
+  await db.query("DELETE FROM agent_logs WHERE cafe_id = $1 AND action <> 'agent_run'", [cafeId]);
+  await db.query(
+    "UPDATE agent_logs SET proposal_id = NULL, purchase_order_id = NULL WHERE cafe_id = $1",
+    [cafeId],
+  );
+  // Sales, recipes, prices, substitutes, options, and order items cascade.
+  for (const table of ["purchase_orders", "proposals", "menu_items", "suppliers", "ingredients"]) {
+    await db.query(`DELETE FROM ${table} WHERE cafe_id = $1`, [cafeId]);
+  }
+  return cafeId;
 }
 
 // Runs inside the caller's transaction, so a failure leaves nothing behind.

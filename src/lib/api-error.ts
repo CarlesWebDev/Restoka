@@ -9,3 +9,16 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
+// Every unique constraint on cafe data is a name per cafe, so a unique violation
+// (Postgres code 23505) there means the name is already used.
+export async function checkName<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if ((error as { code?: string }).code === "23505") {
+      throw new ApiError(409, "NAME_TAKEN", "Nama ini sudah dipakai.");
+    }
+    throw error;
+  }
+}
