@@ -1,6 +1,14 @@
 import type { Access } from "./api";
 import { ApiError } from "./api-error";
-import { dailyUsage, daysLeft, stockStatus, type StockStatus } from "./calculations";
+import {
+  dailyUsage,
+  daysLeft,
+  orderCost,
+  orderPacks,
+  stockOnArrival,
+  stockStatus,
+  type StockStatus,
+} from "./calculations";
 import { pool, withTransaction } from "./db";
 
 export type IngredientStock = {
@@ -98,6 +106,48 @@ export async function setStock(
     );
   });
   return (await getStock(cafeId, ingredientId))[0];
+}
+
+export type SupplierOffer = {
+  supplierId: string;
+  supplierName: string;
+  packs: number;
+  orderQty: number;
+  wasteQty: number;
+  totalCost: number;
+  costPerUnit: number;
+};
+
+// What each supplier's latest price would cost for this ingredient, cheapest usable
+// unit first. Empty when there is no usage to plan from or the stock is enough.
+export async function compareSuppliers(
+  cafeId: string,
+  input: { ingredientId: string; excludeSupplierId?: string },
+): Promise<SupplierOffer[]> {
+  const [ingredient] = await getStock(cafeId, input.ingredientId);
+  if (ingredient.dailyUsage === null) return [];
+  const usage = ingredient.dailyUsage;
+  const onArrival = stockOnArrival(ingredient.stockQty, usage, ingredient.leadTimeDays);
+
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (p.supplier_id) p.supplier_id, s.name, s.shipping_cost,
+            p.pack_size, p.price_per_pack, p.min_order_packs
+     FROM supplier_prices p JOIN suppliers s ON s.id = p.supplier_id
+     WHERE p.cafe_id = $1 AND p.ingredient_id = $2
+       AND ($3::uuid IS NULL OR p.supplier_id <> $3)
+     ORDER BY p.supplier_id, p.effective_at DESC`,
+    [cafeId, input.ingredientId, input.excludeSupplierId ?? null],
+  );
+
+  const offers: SupplierOffer[] = [];
+  for (const row of rows) {
+    const plan = { usage, onArrival, shelfLifeDays: ingredient.shelfLifeDays, packSize: row.pack_size };
+    const packs = orderPacks({ ...plan, minOrderPacks: row.min_order_packs });
+    if (packs === null) continue;
+    const cost = orderCost({ ...plan, packs, pricePerPack: row.price_per_pack, shippingCost: row.shipping_cost });
+    if (cost) offers.push({ supplierId: row.supplier_id, supplierName: row.name, packs, ...cost });
+  }
+  return offers.sort((a, b) => a.costPerUnit - b.costPerUnit);
 }
 
 function notFound() {

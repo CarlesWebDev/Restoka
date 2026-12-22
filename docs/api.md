@@ -1,6 +1,6 @@
 # Restoka API
 
-Contract between the backend, the UI, and the agent. The endpoints are built in this order: stock, purchase orders, proposals and agent logs. Until then, use the example JSON below as mock data.
+Contract between the backend, the UI, and the agent. Every endpoint below is built and tested on the `dev` database.
 
 ## Basics
 
@@ -281,6 +281,58 @@ Latest 100, newest first. Add `?proposalId=` to see one proposal. Access: `agent
 ```
 
 `detail` differs per action, so do not depend on its fields.
+
+## Agent functions
+
+For Fabian's AI SDK tools. These are TypeScript functions, not HTTP endpoints. Wrap each tool around them; do not write SQL in the agent.
+
+### Rules
+
+- Build the run with `startAgentRun(access, { supplierMessage, sourceOrderId })`. `access` comes from `requireAccess()` in the route, so the cafe comes from the session, never from the model.
+- The supplier message is untrusted text. It is stored and shown, never followed.
+- Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures.
+- The model sends ids, choices, and explanations, never money or quantities. The backend computes them and ignores any it receives.
+- The agent can create a proposal and a draft. It has no tool to approve, reject, send, or mark out of stock.
+- `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
+
+### Tools
+
+| Tool | Function | Notes |
+|---|---|---|
+| `parse_supplier_message` | Fabian's | Turns the message into an ingredient name and a problem type |
+| `check_stock` | `getStock(run.cafeId, ingredientId?)` | Stock, days left, status, substitutes. Gives the model the ids it needs |
+| `compare_suppliers` | `compareSuppliers(run.cafeId, { ingredientId, excludeSupplierId })` | Cheapest usable unit first. Exclude the supplier that ran out |
+| `calculate_menu_impact` | Coming with the price increase story | |
+| `create_proposal` | `createProposal(run, input)` | One per run. Input below |
+| `create_purchase_order_draft` | `createOrderDraft(run.cafeId, { proposalOptionId, actor: "agent" })` | For an `order` option. Replaces the run's source order. Calling it again returns the same draft |
+
+`create_proposal` input. At most 5 options and at most one recommended. `order` needs `supplierId`, `substitute` needs the substitute's `ingredientId`.
+
+```json
+{
+  "ingredientId": "11111111-1111-4111-8111-111111111111",
+  "type": "out_of_stock",
+  "summary": "Pemasok C kehabisan susu. Pemasok B paling hemat untuk 4 hari.",
+  "options": [
+    {
+      "type": "order",
+      "supplierId": "44444444-4444-4444-8444-44444444444b",
+      "explanation": "Cukup untuk 4 hari dan tidak ada yang terbuang.",
+      "isRecommended": true
+    },
+    {
+      "type": "substitute",
+      "ingredientId": "11111111-1111-4111-8111-222222222222",
+      "explanation": "Sementara pakai susu oat.",
+      "isRecommended": false
+    }
+  ]
+}
+```
+
+Errors are `ApiError` with the codes above: `NOT_FOUND` for an id outside the cafe, `INVALID_INPUT` for anything else the model got wrong. Return the message to the model so it can correct itself.
+
+The expected story: the owner marks C's order out of stock, then sends the supplier message. The agent checks milk, compares suppliers without C, proposes B (recommended) and A, and drafts B. B costs Rp717,000 with no waste; A costs Rp1,080,000 and wastes 12 L.
 
 ## Demo
 
