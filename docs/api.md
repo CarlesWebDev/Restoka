@@ -423,7 +423,7 @@ For Fabian's AI SDK tools. These are TypeScript functions, not HTTP endpoints. W
 | `parse_supplier_message` | Fabian's | Turns the message into an ingredient name and a problem type |
 | `check_stock` | `getStock(run.cafeId, ingredientId?)` | Stock, days left, status, substitutes. Gives the model the ids it needs |
 | `compare_suppliers` | `compareSuppliers(run.cafeId, { ingredientId, excludeSupplierId })` | Cheapest usable unit first. Exclude the supplier that ran out |
-| `calculate_menu_impact` | Coming with the price increase story | |
+| `calculate_menu_impact` | `calculateMenuImpact(run.cafeId, { ingredientId, supplierId })` | Extra cost per serving of each menu item that uses the ingredient, from the supplier's latest stored price against the one before it. Empty when there is only one price |
 | `create_proposal` | `createProposal(run, input)` | One per run. Input below |
 | `create_purchase_order_draft` | `createOrderDraft(run.cafeId, { proposalOptionId, actor: "agent" })` | For an `order` option. Replaces the run's source order. Calling it again returns the same draft |
 
@@ -454,3 +454,14 @@ For Fabian's AI SDK tools. These are TypeScript functions, not HTTP endpoints. W
 Errors are `ApiError` with the codes above: `NOT_FOUND` for an id outside the cafe, `INVALID_INPUT` for anything else the model got wrong. Return the message to the model so it can correct itself.
 
 The expected story: the owner marks C's order out of stock, then sends the supplier message. The agent checks milk, compares suppliers without C, proposes B (recommended) and A, and drafts B. B costs Rp717,000 with no waste; A costs Rp1,080,000 and wastes 12 L.
+
+The price increase story: the owner reads the new price in the supplier's message and saves it with `POST /api/suppliers/[id]/prices`. Only then does the agent run, so it works from stored prices and a message cannot change a price by itself. The agent calls `calculate_menu_impact` and proposes `price_increase` with options such as switching supplier (`order`) or changing the menu (`menu_change`). When Pemasok A raises milk from Rp18,000 to Rp22,000 per 1,000 ml, the result is:
+
+```json
+[
+  { "menuItemId": "66666666-6666-4666-8666-666666666661", "name": "Cokelat Susu", "price": 24000, "costChangePerServing": 800 },
+  { "menuItemId": "66666666-6666-4666-8666-666666666662", "name": "Kopi Susu", "price": 22000, "costChangePerServing": 600 }
+]
+```
+
+`costChangePerServing` is whole rupiah and negative when the price went down.

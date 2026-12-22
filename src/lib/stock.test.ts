@@ -2,10 +2,10 @@ import { createTestUser, testDatabaseUrl } from "./test-helpers";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PATCH } from "@/app/api/ingredients/[id]/route";
 import { GET } from "@/app/api/ingredients/route";
-import { createIngredient, createMenuItem, saveSales } from "./cafe-data";
+import { addPrice, createIngredient, createMenuItem, saveSales } from "./cafe-data";
 import { ensureCafe } from "./cafes";
 import { pool } from "./db";
-import { getStock, type IngredientStock } from "./stock";
+import { calculateMenuImpact, getStock, type IngredientStock } from "./stock";
 import { createStoryUser } from "./test-story";
 
 const url = "http://localhost:3000/api/ingredients";
@@ -13,10 +13,11 @@ const url = "http://localhost:3000/api/ingredients";
 describe.skipIf(!testDatabaseUrl)("stock", () => {
   type Account = { userId: string; headers: Headers; cafeId: string };
   const cleanups: (() => Promise<void>)[] = [];
-  let story: Account; // the out-of-stock story
-  let other: Account; // the same story in another cafe
+  type StoryAccount = Awaited<ReturnType<typeof createStoryUser>>;
+  let story: StoryAccount; // the out-of-stock story
+  let other: StoryAccount; // the same story in another cafe
 
-  async function newStory(): Promise<Account> {
+  async function newStory(): Promise<StoryAccount> {
     const user = await createStoryUser();
     cleanups.push(user.cleanup);
     return user;
@@ -168,5 +169,31 @@ describe.skipIf(!testDatabaseUrl)("stock", () => {
     expect((await GET(new Request(url), undefined)).status).toBe(401);
     const id = crypto.randomUUID();
     expect((await patch({ ...story, headers: new Headers() }, id, { stockQty: 1 })).status).toBe(401);
+  });
+
+  test("a price increase shows the extra cost per serving of each menu item", async () => {
+    const { milk, a } = other.story;
+    await addPrice(other.cafeId, a, { ingredientId: milk, packSize: 1_000, pricePerPack: 22_000, minOrderPacks: 60 });
+    // 4 rupiah more per ml: 150 ml in Kopi Susu, 200 ml in Cokelat Susu.
+    expect(await calculateMenuImpact(other.cafeId, { ingredientId: milk, supplierId: a })).toEqual([
+      { menuItemId: expect.any(String), name: "Cokelat Susu", price: 24_000, costChangePerServing: 800 },
+      { menuItemId: expect.any(String), name: "Kopi Susu", price: 22_000, costChangePerServing: 600 },
+    ]);
+  });
+
+  test("a supplier with only one price has no impact to show", async () => {
+    const { milk, b } = story.story;
+    expect(await calculateMenuImpact(story.cafeId, { ingredientId: milk, supplierId: b })).toEqual([]);
+  });
+
+  test("another cafe's supplier or ingredient gives NOT_FOUND", async () => {
+    const mine = story.story;
+    const theirs = other.story;
+    for (const input of [
+      { ingredientId: mine.milk, supplierId: theirs.a },
+      { ingredientId: theirs.milk, supplierId: mine.a },
+    ]) {
+      await expect(calculateMenuImpact(story.cafeId, input)).rejects.toMatchObject({ status: 404, code: "NOT_FOUND" });
+    }
   });
 });

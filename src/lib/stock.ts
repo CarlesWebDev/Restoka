@@ -5,6 +5,7 @@ import {
   daysLeft,
   orderCost,
   orderPacks,
+  servingCostChange,
   stockOnArrival,
   stockStatus,
   type StockStatus,
@@ -157,6 +158,46 @@ export async function compareSuppliers(
     if (cost) offers.push({ supplierId: row.supplier_id, supplierName: row.name, packs, ...cost });
   }
   return offers.sort((a, b) => a.costPerUnit - b.costPerUnit);
+}
+
+export type MenuImpact = { menuItemId: string; name: string; price: number; costChangePerServing: number };
+
+// How much more (or less) each menu item costs to make per serving, comparing the
+// supplier's latest price with the one before it. Empty when there is no earlier price.
+export async function calculateMenuImpact(
+  cafeId: string,
+  input: { ingredientId: string; supplierId: string },
+): Promise<MenuImpact[]> {
+  const { rows: found } = await pool.query(
+    `SELECT EXISTS (SELECT 1 FROM ingredients WHERE id = $2 AND cafe_id = $1) AS ingredient,
+            EXISTS (SELECT 1 FROM suppliers WHERE id = $3 AND cafe_id = $1) AS supplier`,
+    [cafeId, input.ingredientId, input.supplierId],
+  );
+  if (!found[0].ingredient) throw notFound();
+  if (!found[0].supplier) throw new ApiError(404, "NOT_FOUND", "Pemasok tidak ditemukan.");
+
+  const { rows: prices } = await pool.query(
+    `SELECT pack_size, price_per_pack FROM supplier_prices
+     WHERE cafe_id = $1 AND ingredient_id = $2 AND supplier_id = $3
+     ORDER BY effective_at DESC LIMIT 2`,
+    [cafeId, input.ingredientId, input.supplierId],
+  );
+  if (prices.length < 2) return [];
+  const [newPrice, oldPrice] = prices.map((row) => ({ packSize: row.pack_size, pricePerPack: row.price_per_pack }));
+
+  const { rows: menu } = await pool.query(
+    `SELECT m.id, m.name, m.price, r.qty_per_serving
+     FROM recipe_items r JOIN menu_items m ON m.id = r.menu_item_id
+     WHERE m.cafe_id = $1 AND r.ingredient_id = $2
+     ORDER BY m.name`,
+    [cafeId, input.ingredientId],
+  );
+  return menu.map((row) => ({
+    menuItemId: row.id,
+    name: row.name,
+    price: row.price,
+    costChangePerServing: servingCostChange(row.qty_per_serving, oldPrice, newPrice),
+  }));
 }
 
 function notFound() {
