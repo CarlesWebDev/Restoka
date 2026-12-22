@@ -97,7 +97,7 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
 
   test("a forgotten password is reset with a code", async () => {
     const account = await verifiedAccount();
-    expect((await call("/forget-password/email-otp", { email: account.email })).status).toBe(200);
+    expect((await call("/email-otp/request-password-reset", { email: account.email })).status).toBe(200);
     const mail = sentMails.filter((m) => m.to === account.email).at(-1);
     expect(mail?.subject).toBe("Kode reset password Restoka");
 

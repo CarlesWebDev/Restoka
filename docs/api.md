@@ -55,6 +55,48 @@ Allowed order actions:
 | `sent` | | | | | yes |
 | Any other | | | | | |
 
+## Accounts
+
+better-auth serves these under `/api/auth`. In the UI, call them through better-auth's React client (`authClient.signUp.email`, `authClient.emailOtp.verifyEmail`, and so on) rather than with `fetch`. Its errors have the shape `{ "message": "…", "code": "…" }`, not the `error` shape above, and the messages are in English, so map each `code` to Indonesian text.
+
+Codes are 6 digits, valid for 5 minutes, with 3 attempts. A password needs at least 8 characters.
+
+### Sign up with email
+
+1. `POST /api/auth/sign-up/email` with `{ "name": "Budi", "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and mails a code. It answers 200 even when the email is already registered, so nobody can find out which emails have accounts: always say "Cek email kamu".
+2. `POST /api/auth/email-otp/verify-email` with `{ "email": "budi@example.com", "otp": "123456" }`. Answers 200 and marks the email verified.
+3. `POST /api/auth/sign-in/email` with `{ "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and sets the session cookie. The cafe is created on the first API request after that.
+
+A new code: `POST /api/auth/email-otp/send-verification-otp` with `{ "email": "budi@example.com", "type": "email-verification" }`. Answers 200 `{ "success": true }`.
+
+Capitals in the email do not matter.
+
+### Forgotten password
+
+1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` and mails a code, also for an email with no account. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
+2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working.
+
+### Account errors
+
+| Status | `code` | When | What the UI should do |
+|---|---|---|---|
+| 400 | `PASSWORD_TOO_SHORT` | Password under 8 characters | "Password minimal 8 karakter." |
+| 400 | `INVALID_OTP` | Wrong or expired code | "Kode salah atau sudah kedaluwarsa." Offer a new code |
+| 403 | `TOO_MANY_ATTEMPTS` | 3 wrong tries; the right code is refused too | "Terlalu banyak percobaan. Minta kode baru." |
+| 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen |
+| 401 | `INVALID_EMAIL_OR_PASSWORD` | Wrong email or password | "Email atau password salah." |
+
+### Google with an email that already has a password
+
+Google sign-in never joins an existing account by itself, so nobody can take an account by registering its email first.
+
+1. `authClient.signIn.social({ provider: "google", callbackURL: "/", errorCallbackURL: "/masuk" })`.
+2. If that Google email already has a password account, better-auth sends the browser to `errorCallbackURL` with `?error=account_not_linked`.
+3. Show "Email ini sudah terdaftar. Masukkan password-nya untuk menghubungkan Google." with a password field, and sign in with `authClient.signIn.email`.
+4. Once signed in, call `authClient.linkSocial({ provider: "google", callbackURL: "/" })`. From then on both Google and the password sign in to the same account and the same cafe.
+
+This flow is checked by hand in a browser; the tests only check that automatic linking is off.
+
 ## Stock
 
 ### GET /api/ingredients
