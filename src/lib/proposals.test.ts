@@ -1,4 +1,4 @@
-import { createGuest, testDatabaseUrl } from "./test-helpers";
+import { testDatabaseUrl } from "./test-helpers";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { GET as logsRoute } from "@/app/api/agent-logs/route";
 import { GET as proposalRoute } from "@/app/api/proposals/[id]/route";
@@ -6,48 +6,34 @@ import { GET as proposalsRoute } from "@/app/api/proposals/route";
 import { POST as createOrderRoute } from "@/app/api/purchase-orders/route";
 import { AGENT_RUNS_PER_CAFE, logTool, startAgentRun, type AgentRun } from "./agent";
 import type { Access } from "./api";
-import { ensureCafe, resetDemoCafe } from "./cafes";
 import { pool } from "./db";
 import { createOrderDraft, rejectOrder } from "./orders";
 import { createProposal, type ProposalInput } from "./proposals";
 import { compareSuppliers } from "./stock";
+import { createStoryUser } from "./test-story";
 
 const message = "Maaf kak, susu UHT lagi kosong sampai minggu depan.";
 
 describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
-  type Guest = Awaited<ReturnType<typeof createGuest>> & Access;
+  type Guest = Awaited<ReturnType<typeof createStoryUser>> & Access;
   const cleanups: (() => Promise<void>)[] = [];
   let owner: Guest;
   let stranger: Guest;
 
   async function newGuest(): Promise<Guest> {
-    const guest = await createGuest();
-    cleanups.push(guest.cleanup);
-    return { ...guest, cafeId: await ensureCafe({ id: guest.userId, isAnonymous: true }) };
+    const user = await createStoryUser();
+    cleanups.push(user.cleanup);
+    return user;
   }
 
   beforeAll(async () => {
     [owner, stranger] = await Promise.all([newGuest(), newGuest()]);
-  });
+  }, 30_000); // building each story takes many database round trips
   afterAll(async () => {
     for (const cleanup of cleanups) await cleanup();
   });
 
-  async function ids(guest: Guest) {
-    const { rows } = await pool.query(
-      `SELECT
-         (SELECT id FROM ingredients WHERE cafe_id = $1 AND name = 'Susu UHT') AS milk,
-         (SELECT id FROM ingredients WHERE cafe_id = $1 AND name = 'Susu oat') AS oat,
-         (SELECT id FROM ingredients WHERE cafe_id = $1 AND name = 'Bubuk cokelat') AS cocoa,
-         (SELECT id FROM suppliers WHERE cafe_id = $1 AND name = 'Pemasok A') AS a,
-         (SELECT id FROM suppliers WHERE cafe_id = $1 AND name = 'Pemasok B') AS b,
-         (SELECT id FROM suppliers WHERE cafe_id = $1 AND name = 'Pemasok C') AS c,
-         (SELECT o.id FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id
-          WHERE o.cafe_id = $1 AND s.name = 'Pemasok C') AS sent_order`,
-      [guest.cafeId],
-    );
-    return rows[0] as Record<"milk" | "oat" | "cocoa" | "a" | "b" | "c" | "sent_order", string>;
-  }
+  const ids = async (guest: Guest) => ({ ...guest.story, sent_order: guest.story.sentOrderId });
 
   const count = async (sql: string, ...values: unknown[]) =>
     (await pool.query(sql, values)).rowCount;
@@ -303,7 +289,7 @@ describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
     });
   });
 
-  test("the usage limit holds, even after a demo reset", async () => {
+  test("the usage limit holds", async () => {
     const guest = await newGuest();
     await pool.query(
       `INSERT INTO agent_logs (cafe_id, actor, action)
@@ -314,7 +300,5 @@ describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
       status: 429,
       code: "AGENT_LIMIT",
     });
-    await resetDemoCafe(guest.userId);
-    await expect(startAgentRun(guest, { supplierMessage: message })).rejects.toMatchObject({ status: 429 });
   });
 });

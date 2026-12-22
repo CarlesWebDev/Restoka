@@ -9,7 +9,7 @@ import {
   stockStatus,
 } from "./calculations";
 
-// The demo story: 12 L of milk used per day, 12 L left when the order arrives.
+// The out-of-stock story: 12 L of milk used per day, 12 L left when the order arrives.
 const milk = { usage: 12_000, onArrival: 12_000, shelfLifeDays: 5, packSize: 1_000 };
 
 describe("stock estimate", () => {

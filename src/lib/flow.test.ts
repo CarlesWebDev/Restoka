@@ -1,4 +1,4 @@
-import { createGuest, testDatabaseUrl } from "./test-helpers";
+import { testDatabaseUrl } from "./test-helpers";
 import { afterAll, expect, test } from "bun:test";
 import { GET as logsRoute } from "@/app/api/agent-logs/route";
 import { GET as ingredientsRoute } from "@/app/api/ingredients/route";
@@ -9,12 +9,12 @@ import { GET as orderRoute } from "@/app/api/purchase-orders/[id]/route";
 import { POST as sendRoute } from "@/app/api/purchase-orders/[id]/send/route";
 import { GET as ordersRoute } from "@/app/api/purchase-orders/route";
 import { logTool, startAgentRun } from "./agent";
-import { ensureCafe } from "./cafes";
 import { createOrderDraft, type Order } from "./orders";
 import { createProposal } from "./proposals";
 import { compareSuppliers, getStock, type IngredientStock } from "./stock";
+import { createStoryUser } from "./test-story";
 
-// The whole demo story, as the owner and the agent would go through it. The
+// The whole out-of-stock story, as the owner and the agent would go through it. The
 // agent's choices are fixed here; the real agent makes them from the message.
 const cleanups: (() => Promise<void>)[] = [];
 afterAll(async () => {
@@ -22,7 +22,7 @@ afterAll(async () => {
 });
 
 test.skipIf(!testDatabaseUrl)("from an out-of-stock order to a sent replacement", async () => {
-  const guest = await createGuest();
+  const guest = await createStoryUser();
   cleanups.push(guest.cleanup);
   const base = "http://localhost:3000/api";
   type Context = { params: Promise<{ id: string }> };
@@ -41,7 +41,7 @@ test.skipIf(!testDatabaseUrl)("from an out-of-stock order to a sent replacement"
     return response.json();
   }
 
-  // 1. The owner opens the app. The demo cafe is created and milk is critical.
+  // 1. The owner opens the app. Milk is critical.
   const { ingredients } = await call(ingredientsRoute as Route, "ingredients");
   const milk = ingredients.find((item: IngredientStock) => item.name === "Susu UHT");
   expect(milk.status).toBe("critical");
@@ -53,7 +53,7 @@ test.skipIf(!testDatabaseUrl)("from an out-of-stock order to a sent replacement"
   await call(outOfStockRoute, `purchase-orders/${old.id}/out-of-stock`, old.id, { version: old.version });
 
   // 3. The agent works through the supplier message with its tools.
-  const cafeId = await ensureCafe({ id: guest.userId, isAnonymous: true });
+  const cafeId = guest.cafeId;
   const run = await startAgentRun(
     { userId: guest.userId, cafeId },
     { supplierMessage: "Maaf kak, susu UHT lagi kosong sampai minggu depan.", sourceOrderId: old.id },

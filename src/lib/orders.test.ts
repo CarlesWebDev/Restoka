@@ -1,4 +1,4 @@
-import { createGuest, testDatabaseUrl } from "./test-helpers";
+import { testDatabaseUrl } from "./test-helpers";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { PoolClient } from "pg";
 import { POST as approveRoute } from "@/app/api/purchase-orders/[id]/approve/route";
@@ -7,14 +7,14 @@ import { POST as rejectRoute } from "@/app/api/purchase-orders/[id]/reject/route
 import { GET as getRoute, PATCH as editRoute } from "@/app/api/purchase-orders/[id]/route";
 import { POST as sendRoute } from "@/app/api/purchase-orders/[id]/send/route";
 import { GET as listRoute } from "@/app/api/purchase-orders/route";
-import { ensureCafe } from "./cafes";
 import { pool } from "./db";
 import type { Order } from "./orders";
+import { createStoryUser } from "./test-story";
 
 const url = "http://localhost:3000/api/purchase-orders";
 
 describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
-  type Guest = Awaited<ReturnType<typeof createGuest>> & { cafeId: string };
+  type Guest = Awaited<ReturnType<typeof createStoryUser>>;
   const cleanups: (() => Promise<void>)[] = [];
   let owner: Guest;
   let stranger: Guest;
@@ -22,12 +22,12 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
   beforeAll(async () => {
     [owner, stranger] = await Promise.all(
       [1, 2].map(async () => {
-        const guest = await createGuest();
-        cleanups.push(guest.cleanup);
-        return { ...guest, cafeId: await ensureCafe({ id: guest.userId, isAnonymous: true }) };
+        const user = await createStoryUser();
+        cleanups.push(user.cleanup);
+        return user;
       }),
     );
-  });
+  }, 30_000); // building each story takes many database round trips
   afterAll(async () => {
     for (const cleanup of cleanups) await cleanup();
   });
@@ -81,15 +81,8 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
     return rows;
   }
 
-  // The demo's order to Supplier C, which starts as sent.
-  async function sentOrderId(guest = owner): Promise<string> {
-    const { rows } = await pool.query(
-      `SELECT o.id FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id
-       WHERE o.cafe_id = $1 AND s.name = 'Pemasok C'`,
-      [guest.cafeId],
-    );
-    return rows[0].id;
-  }
+  // The story's order to Supplier C, which starts as sent.
+  const sentOrderId = async (guest = owner) => guest.story.sentOrderId;
 
   test("an order shows its items and total with shipping", async () => {
     const id = await draft();
@@ -224,7 +217,7 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
     const link = new URL(result.body.whatsappUrl);
     expect(`${link.origin}${link.pathname}`).toBe("https://wa.me/6200000000002");
     const text = link.searchParams.get("text")!;
-    expect(text).toContain("Halo Pemasok B, kami dari Kafe Contoh");
+    expect(text).toContain("Halo Pemasok B, kami dari Kafe Saya");
     expect(text).toContain("Susu UHT 36 x 1.000 ml");
     expect(text).toContain("Total Rp717.000, termasuk ongkir Rp15.000.");
   });

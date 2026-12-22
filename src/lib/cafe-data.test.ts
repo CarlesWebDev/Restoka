@@ -1,4 +1,4 @@
-import { createGuest, createTestUser, testDatabaseUrl } from "./test-helpers";
+import { createTestUser, testDatabaseUrl } from "./test-helpers";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { GET as getCafe, PATCH as patchCafe } from "@/app/api/cafe/route";
 import { PATCH as patchIngredient } from "@/app/api/ingredients/[id]/route";
@@ -12,19 +12,16 @@ import { GET as getSuppliers, POST as postSupplier } from "@/app/api/suppliers/r
 import { ensureCafe } from "./cafes";
 import { pool } from "./db";
 import { compareSuppliers } from "./stock";
+import { createStoryUser, jakartaDate } from "./test-story";
 
 type Context = { params: Promise<{ id: string }> };
 type Route = (request: Request, context: Context) => Promise<Response>;
 type Guest = { userId: string; headers: Headers; cafeId: string };
 
-// A date in Indonesia, `daysAgo` days before today. Negative is the future.
-const jakartaDate = (daysAgo: number) =>
-  new Date(Date.now() + 7 * 3_600_000 - daysAgo * 86_400_000).toISOString().slice(0, 10);
-
 describe.skipIf(!testDatabaseUrl)("cafe data input", () => {
   const cleanups: (() => Promise<void>)[] = [];
   let owner: Guest; // an email user, so the cafe starts empty
-  let stranger: Guest; // a guest with the demo cafe, whose ids must stay out of reach
+  let stranger: Guest; // a full cafe whose ids must stay out of reach
 
   async function newOwner(): Promise<Guest> {
     const user = await createTestUser();
@@ -32,10 +29,10 @@ describe.skipIf(!testDatabaseUrl)("cafe data input", () => {
     return { ...user, cafeId: await ensureCafe({ id: user.userId }) };
   }
 
-  async function newGuest(): Promise<Guest> {
-    const guest = await createGuest();
-    cleanups.push(guest.cleanup);
-    return { ...guest, cafeId: await ensureCafe({ id: guest.userId, isAnonymous: true }) };
+  async function newStory(): Promise<Guest> {
+    const user = await createStoryUser();
+    cleanups.push(user.cleanup);
+    return user;
   }
 
   async function call(guest: Guest, route: Route, method: string, body?: unknown, id = "", query = "") {
@@ -53,8 +50,8 @@ describe.skipIf(!testDatabaseUrl)("cafe data input", () => {
   const count = async (sql: string, ...values: unknown[]) => (await pool.query(sql, values)).rowCount;
 
   beforeAll(async () => {
-    [owner, stranger] = await Promise.all([newOwner(), newGuest()]);
-  });
+    [owner, stranger] = await Promise.all([newOwner(), newStory()]);
+  }, 30_000); // building each story takes many database round trips
   afterAll(async () => {
     for (const cleanup of cleanups) await cleanup();
   });
