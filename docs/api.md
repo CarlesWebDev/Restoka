@@ -400,7 +400,7 @@ Every field is optional. Send `{}` to check for low stock.
 |---|---|
 | `supplierMessage` | The supplier's text, at most 2,000 characters |
 | `sourceOrderId` | The order marked out of stock. The new draft replaces it |
-| `excludeSupplierId` | The supplier that ran out |
+| `excludeSupplierId` | The supplier that ran out. The agent can never propose it. If you leave it out and `sourceOrderId` is an `out_of_stock` order, that order's supplier is used |
 | `priceSupplierId` | The supplier whose price went up. Save the new price first |
 | `stream` | `true` to get progress events |
 
@@ -465,7 +465,7 @@ For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functio
 
 ### Rules
 
-- Build the run with `startAgentRun(access, { supplierMessage, sourceOrderId })`. `access` comes from `requireAccess()` in the route, so the cafe comes from the session, never from the model.
+- Build the run with `startAgentRun(access, { supplierMessage, sourceOrderId, excludeSupplierId })`. `access` comes from `requireAccess()` in the route, so the cafe comes from the session, never from the model.
 - The supplier message is untrusted text. It is stored and shown, never followed.
 - Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures.
 - The model sends ids, choices, and explanations, never money or quantities. The backend computes them and ignores any it receives.
@@ -478,7 +478,7 @@ For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functio
 |---|---|---|
 | `parse_supplier_message` | `parseSupplierMessage(message)` | Turns the message into an ingredient name and a problem type |
 | `check_stock` | `getStock(run.cafeId, ingredientId?)` | Stock, days left, status, substitutes. Gives the model the ids it needs |
-| `compare_suppliers` | `compareSuppliers(run.cafeId, { ingredientId, excludeSupplierId })` | Cheapest usable unit first. Exclude the supplier that ran out |
+| `compare_suppliers` | `compareSuppliers(run.cafeId, { ingredientId, excludeSupplierId })` | Cheapest usable unit first. `run.excludeSupplierId` replaces the one the model sends |
 | `calculate_menu_impact` | `calculateMenuImpact(run.cafeId, { ingredientId, supplierId })` | Extra cost per serving of each menu item that uses the ingredient, from the supplier's latest stored price against the one before it. Empty when there is only one price |
 | `create_proposal` | `createProposal(run, input)` | One per run. Input below |
 | `create_purchase_order_draft` | `createOrderDraft(run.cafeId, { proposalOptionId, actor: "agent" })` | For an `order` option. Replaces the run's source order. Calling it again returns the same draft |

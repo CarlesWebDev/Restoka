@@ -75,9 +75,12 @@ export async function createProposal(run: AgentRun, input: ProposalInput) {
   const { ingredientId, type, summary, options } = parsed.data;
   const { cafeId } = run;
 
-  // Compared without excluding anyone: the agent decides which supplier to offer.
+  // Only the supplier that ran out is left out: the agent picks from all the others.
   await mustExist("ingredients", ingredientId, cafeId);
-  const offers = await compareSuppliers(cafeId, { ingredientId });
+  const offers = await compareSuppliers(cafeId, {
+    ingredientId,
+    excludeSupplierId: run.excludeSupplierId ?? undefined,
+  });
 
   const proposalId = await withTransaction(async (db) => {
     const { rows } = await db.query(
@@ -94,6 +97,9 @@ export async function createProposal(run: AgentRun, input: ProposalInput) {
 
       if (option.type === "order") {
         await mustExist("suppliers", option.supplierId, cafeId, db);
+        if (option.supplierId.toLowerCase() === run.excludeSupplierId) {
+          throw new ApiError(400, "INVALID_INPUT", "Pemasok ini sedang kehabisan stok. Pilih pemasok lain.");
+        }
         const offer = offers.find((item) => item.supplierId === option.supplierId);
         if (!offer) {
           throw new ApiError(400, "INVALID_INPUT", "Biaya dari pemasok ini tidak bisa dihitung.");

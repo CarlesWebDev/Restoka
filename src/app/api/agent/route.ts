@@ -24,16 +24,14 @@ export const POST = handle(async (request) => {
   const run = await startAgentRun(access, {
     supplierMessage,
     sourceOrderId: body.sourceOrderId,
+    excludeSupplierId: body.excludeSupplierId,
   });
 
   const wantsStream =
     body.stream === true || request.headers.get("accept")?.includes("text/event-stream");
 
   if (!wantsStream) {
-    const result = await runRestokaAgent(run, {
-      excludeSupplierId: body.excludeSupplierId,
-      priceSupplierId: body.priceSupplierId,
-    });
+    const result = await runRestokaAgent(run, { priceSupplierId: body.priceSupplierId });
     return Response.json({ result });
   }
 
@@ -47,7 +45,6 @@ export const POST = handle(async (request) => {
       send("start", { runId: run.runId });
       try {
         const result = await runRestokaAgent(run, {
-          excludeSupplierId: body.excludeSupplierId,
           priceSupplierId: body.priceSupplierId,
           onProgress: (event) => send("step", event),
         });

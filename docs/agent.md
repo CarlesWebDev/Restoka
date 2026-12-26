@@ -82,6 +82,7 @@ Setiap pemanggilan tool dibungkus `logTool(run, toolName, input, () => ...)` aga
 - Pesan pemasok diperlakukan sebagai data yang tidak tepercaya, bukan instruksi sistem.
 - Agen hanya mengirim ID, jenis opsi, dan penjelasan bahasa Indonesia. Backend menghitung semua angka biaya, kuantitas, dan sisa terbuang.
 - Agen hanya boleh membuat proposal dan draf pesanan. Aksi `approve`, `reject`, `send`, dan `out-of-stock` hanya bisa dilakukan pemilik kafe.
+- Pemasok yang kehabisan stok (`excludeSupplierId`, atau pemasok dari `sourceOrderId` yang berstatus `out_of_stock`) selalu dikecualikan oleh backend. `create_proposal` menolaknya dengan `INVALID_INPUT`, apa pun yang dikirim model.
 - Setiap query memakai `cafeId` dari sesi (`requireAccess`), bukan dari request body atau output model.
 
 ## Cara Menjalankan Tes

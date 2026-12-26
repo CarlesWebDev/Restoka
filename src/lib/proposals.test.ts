@@ -7,7 +7,7 @@ import { POST as createOrderRoute } from "@/app/api/purchase-orders/route";
 import { AGENT_RUNS_PER_CAFE, logTool, startAgentRun, type AgentRun } from "./agent";
 import type { Access } from "./api";
 import { pool } from "./db";
-import { createOrderDraft, rejectOrder } from "./orders";
+import { createOrderDraft, getOrder, markOutOfStock, rejectOrder } from "./orders";
 import { createProposal, type ProposalInput } from "./proposals";
 import { compareSuppliers } from "./stock";
 import { createStoryUser } from "./test-story";
@@ -288,6 +288,20 @@ describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
       code: "INVALID_INPUT",
     });
   });
+
+  test("an out-of-stock source order excludes its supplier, a sent one does not", async () => {
+    const account = await newAccount();
+    const { b, c, sentOrderId } = account.story;
+    const start = (excludeSupplierId?: string) =>
+      startAgentRun(account, { supplierMessage: message, sourceOrderId: sentOrderId, excludeSupplierId });
+    expect((await start()).excludeSupplierId).toBeNull();
+
+    const { version } = await getOrder(account.cafeId, sentOrderId);
+    await markOutOfStock(account, sentOrderId, version);
+    expect((await start()).excludeSupplierId).toBe(c);
+    // The one the caller names wins, also when it is written in capitals.
+    expect((await start(b.toUpperCase())).excludeSupplierId).toBe(b);
+  }, 30_000);
 
   test("the usage limit holds", async () => {
     const account = await newAccount();

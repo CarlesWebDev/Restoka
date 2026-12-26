@@ -15,23 +15,29 @@ export type AgentRun = {
   cafeId: string;
   supplierMessage: string;
   sourceOrderId: string | null;
+  // The supplier that ran out. compare_suppliers and create_proposal always leave it out.
+  excludeSupplierId: string | null;
   proposalId?: string;
 };
 
 const runInput = z.object({
   supplierMessage: z.string().trim().min(1).max(2_000),
   sourceOrderId: z.uuid().optional(),
+  // Lower case, as Postgres returns ids, so a plain comparison is enough.
+  excludeSupplierId: z.uuid().toLowerCase().optional(),
 });
 
 // Checks the usage limit and records the start of a run. The supplier message is
-// stored as text only: it is data, never an instruction.
+// stored as text only: it is data, never an instruction. Without excludeSupplierId,
+// the supplier of an out-of-stock source order is excluded.
 export async function startAgentRun(
   { cafeId }: Access,
-  input: { supplierMessage: string; sourceOrderId?: string },
+  input: { supplierMessage: string; sourceOrderId?: string; excludeSupplierId?: string },
 ): Promise<AgentRun> {
   const parsed = runInput.safeParse(input);
   if (!parsed.success) throw new ApiError(400, "INVALID_INPUT", "Pesan pemasok tidak valid.");
   const { supplierMessage, sourceOrderId = null } = parsed.data;
+  let excludeSupplierId = parsed.data.excludeSupplierId ?? null;
   const runId = crypto.randomUUID();
 
   await withTransaction(async (db) => {
@@ -48,10 +54,11 @@ export async function startAgentRun(
 
     if (sourceOrderId) {
       const order = await db.query(
-        "SELECT 1 FROM purchase_orders WHERE id = $1 AND cafe_id = $2",
+        "SELECT supplier_id, status FROM purchase_orders WHERE id = $1 AND cafe_id = $2",
         [sourceOrderId, cafeId],
       );
       if (!order.rowCount) throw new ApiError(404, "NOT_FOUND", "Pesanan tidak ditemukan.");
+      if (order.rows[0].status === "out_of_stock") excludeSupplierId ??= order.rows[0].supplier_id;
     }
 
     await db.query(
@@ -60,7 +67,7 @@ export async function startAgentRun(
       [cafeId, sourceOrderId, { runId, sourceOrderId }],
     );
   });
-  return { runId, cafeId, supplierMessage, sourceOrderId };
+  return { runId, cafeId, supplierMessage, sourceOrderId, excludeSupplierId };
 }
 
 // Wraps one agent tool call: runs it, then logs the input and whether it worked.
