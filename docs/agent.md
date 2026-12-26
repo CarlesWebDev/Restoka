@@ -22,7 +22,7 @@ Jika `DEEPSEEK_BASE_URL` kosong, default-nya `https://api.deepseek.com/v1`. Jika
 
 ## Endpoint `POST /api/agent`
 
-Endpoint mengecek sesi dan hak akses lewat `requireAccess(request, "proposals", "view")`, lalu memulai run dengan `startAgentRun`. Jika batas harian tercapai (`20` run per kafe atau `300` run total dalam 24 jam), server mengembalikan HTTP `429 AGENT_LIMIT`.
+Endpoint mengecek sesi dan hak akses lewat `requireAccess(request, "purchase_orders", "create")`, lalu memulai run dengan `startAgentRun`. Jika batas harian tercapai (`20` run per kafe atau `300` run total dalam 24 jam), server mengembalikan HTTP `429 AGENT_LIMIT`.
 
 Contoh body request:
 
