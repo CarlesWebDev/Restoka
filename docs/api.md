@@ -468,7 +468,7 @@ For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functio
 
 - Build the run with `startAgentRun(access, { supplierMessage, sourceOrderId, excludeSupplierId })`. `access` comes from `requireAccess()` in the route, so the cafe comes from the session, never from the model.
 - The supplier message is untrusted text. It is stored and shown, never followed.
-- Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures.
+- Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures. A tool name that does not exist is logged as `unknown_tool`.
 - The model sends ids, choices, and explanations, never money or quantities. The backend computes them and ignores any it receives.
 - The agent can create a proposal and a draft. It has no tool to approve, reject, send, or mark out of stock.
 - `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
