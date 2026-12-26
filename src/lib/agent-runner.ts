@@ -47,11 +47,14 @@ export type AgentResult = {
 };
 
 const MAX_STEPS = 10;
+const MODEL_TIMEOUT_MS = 30_000;
+const AI_UNAVAILABLE = "Layanan AI sedang bermasalah. Coba lagi sebentar.";
 
 function getLlmConfig() {
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!apiKey) {
-    throw new ApiError(500, "INTERNAL", "DEEPSEEK_API_KEY belum dikonfigurasi.");
+    console.error("DEEPSEEK_API_KEY is not set");
+    throw new ApiError(500, "INTERNAL", AI_UNAVAILABLE);
   }
   const baseUrl = (process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1").replace(/\/+$/, "");
   const model = process.env.DEEPSEEK_MODEL || "deepseek-chat";
@@ -76,15 +79,13 @@ async function callChatCompletion(
       temperature,
       ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
     }),
+    signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
   });
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    throw new ApiError(
-      500,
-      "INTERNAL",
-      `Gagal menghubungi model AI (HTTP ${response.status}): ${body.slice(0, 200)}`,
-    );
+    // Status only: the body comes from the gateway and may hold private details.
+    console.error("AI model request failed", response.status);
+    throw new ApiError(500, "INTERNAL", AI_UNAVAILABLE);
   }
 
   const data = (await response.json()) as {

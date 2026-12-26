@@ -1,7 +1,7 @@
 import { testDatabaseUrl } from "./test-helpers";
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { listLogs, startAgentRun } from "./agent";
-import { runRestokaAgent } from "./agent-runner";
+import { parseSupplierMessage, runRestokaAgent } from "./agent-runner";
 import { addPrice } from "./cafe-data";
 import { getOrder, markOutOfStock } from "./orders";
 import { getProposal } from "./proposals";
@@ -123,3 +123,45 @@ test.skipIf(!testDatabaseUrl || !hasLlmKey)(
   },
   60_000,
 );
+
+// No key, network or database needed: fetch is replaced.
+test("a gateway error is logged by status only and never reaches the user", async () => {
+  const savedKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "test-key";
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response("secret gateway detail", { status: 502 }),
+  );
+  const logSpy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await expect(parseSupplierMessage("Susu habis")).rejects.toMatchObject({
+      status: 500,
+      code: "INTERNAL",
+      message: "Layanan AI sedang bermasalah. Coba lagi sebentar.",
+    });
+    expect(fetchSpy.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+    const logged = JSON.stringify(logSpy.mock.calls);
+    expect(logged).toContain("502");
+    expect(logged).not.toContain("secret gateway detail");
+  } finally {
+    fetchSpy.mockRestore();
+    logSpy.mockRestore();
+    if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = savedKey;
+  }
+});
+
+test("a missing key does not show the variable name to the user", async () => {
+  const savedKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "";
+  const logSpy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await expect(parseSupplierMessage("Susu habis")).rejects.toMatchObject({
+      code: "INTERNAL",
+      message: "Layanan AI sedang bermasalah. Coba lagi sebentar.",
+    });
+  } finally {
+    logSpy.mockRestore();
+    if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = savedKey;
+  }
+});

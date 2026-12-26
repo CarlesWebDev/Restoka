@@ -16,7 +16,8 @@ const DEFAULT_LOW_STOCK_MESSAGE =
   "Tolong periksa stok bahan yang kritis dan usulkan pemesanan ulang.";
 
 export const POST = handle(async (request) => {
-  const access = await requireAccess(request, "proposals", "view");
+  // The agent drafts purchase orders, so viewing proposals is not enough.
+  const access = await requireAccess(request, "purchase_orders", "create");
   const body = await readJson(request, agentRequestBody);
 
   const supplierMessage = body.supplierMessage?.trim() || DEFAULT_LOW_STOCK_MESSAGE;
