@@ -31,18 +31,26 @@ Contoh body request:
   "supplierMessage": "Maaf kak, susu UHT lagi kosong sampai minggu depan.",
   "sourceOrderId": "uuid-pesanan-lama-opsional",
   "excludeSupplierId": "uuid-pemasok-habis-opsional",
-  "priceSupplierId": "uuid-pemasok-harga-naik-opsional"
+  "priceSupplierId": "uuid-pemasok-harga-naik-opsional",
+  "stream": false
 }
 ```
 
 Semua field bersifat opsional. Untuk skenario cek stok kritis (`low_stock`), kirim `{}` dan route otomatis memakai pesan default: `"Tolong periksa stok bahan yang kritis dan usulkan pemesanan ulang."`.
 
-Contoh bentuk respons:
+Jika `stream: true` (atau header `Accept: text/event-stream`) dikirim, endpoint mengalirkan Server-Sent Events:
+- `start`: `{ runId }` saat run dimulai.
+- `step`: `{ tool, status: "running" | "ok" | "error" }` setiap kali tool dipanggil.
+- `done`: `{ result }` saat agen selesai.
+- `error`: `{ code, message }` jika terjadi kegagalan.
+
+Tanpa `stream: true`, respons dikembalikan sebagai JSON:
 
 ```json
 {
   "result": {
     "runId": "uuid",
+    "status": "action_proposed",
     "proposalId": "uuid",
     "draftOrder": { "id": "uuid", "status": "draft", "totalCost": 717000 },
     "summary": "Ringkasan dalam bahasa Indonesia.",
@@ -50,6 +58,11 @@ Contoh bentuk respons:
   }
 }
 ```
+
+Nilai `status` yang dikembalikan:
+- `action_proposed`: agen membuat proposal dan (bila relevan) draf pesanan.
+- `no_action_needed`: stok sudah aman dan tidak ada masalah pemasok.
+- `out_of_scope`: permintaan di luar urusan stok atau pemasok kafe, ditolak tanpa memanggil tool.
 
 ## Tool yang Terhubung
 
