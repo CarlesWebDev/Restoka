@@ -1,36 +1,29 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Restoka
 
-## Getting Started
+Aplikasi manajemen stok bahan dan pengadaan kafe berbasis Next.js, PostgreSQL (Neon), dan AI Agent (DeepSeek). Restoka menghitung kebutuhan stok harian, membandingkan pemasok berdasarkan biaya per unit yang benar-benar terpakai (termasuk risiko bahan basi dan ongkir), lalu menyiapkan usulan dan draf pesanan pembelian untuk disetujui pemilik kafe.
 
-First, run the development server:
+## Dokumentasi
+
+- [Arsitektur & Struktur Kode](docs/architecture.md) — Stack, struktur folder, skema database, trigger, rumus perhitungan, dan guardrails agen AI.
+- [AI Agent (Fabian)](docs/agent.md) — Endpoint `POST /api/agent`, konfigurasi model, daftar tool, batasan keamanan, cara menjalankan tes, dan hasil uji end-to-end.
+- [Kontrak API & Tool Agen](docs/api.md) — Daftar lengkap endpoint REST API, format error, aturan versi pesanan, dan fungsi TypeScript untuk agen AI.
+- [Panduan Uji untuk Juri](docs/briefing.md) — Skenario pengujian end-to-end (~15 menit) dari registrasi hingga penggantian pemasok.
+- [Setup Email (Resend)](docs/email-setup.md) — Cara konfigurasi `RESEND_API_KEY` dan `EMAIL_FROM` untuk OTP verifikasi dan reset password.
+
+## Menjalankan Secara Lokal
+
+1. Salin `.env.example` menjadi `.env.local` dan isi variabel yang diperlukan (`DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, dan opsional Google OAuth / Resend / DeepSeek).
+2. Jalankan migrasi `better-auth`, lalu jalankan `db/schema.sql` pada database PostgreSQL (Neon branch `dev`).
+3. Jalankan development server:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
+bun install
 bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Buka [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Status Saat Ini
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- **Backend, database schema, auth, API routes, dan test suite (`src/lib/*.test.ts`)**: sudah tersedia.
+- **UI (`src/app/page.tsx`)**: masih berupa halaman template awal Next.js; komponen UI dasar sudah tersedia di `src/components/ui/`.
