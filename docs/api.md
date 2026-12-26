@@ -483,7 +483,7 @@ For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functio
 | `create_proposal` | `createProposal(run, input)` | One per run. Input below |
 | `create_purchase_order_draft` | `createOrderDraft(run.cafeId, { proposalOptionId, actor: "agent" })` | For an `order` option. Replaces the run's source order. Calling it again returns the same draft |
 
-`create_proposal` input. At most 5 options and at most one recommended. `order` needs `supplierId`, `substitute` needs the substitute's `ingredientId`.
+`create_proposal` input. At most 5 options and at most one recommended. `order` needs `supplierId`, `substitute` needs the substitute's `ingredientId`. A recommended `order` must have the lowest cost per usable unit for that ingredient, or the call fails with `INVALID_INPUT` and names the better supplier. For `out_of_stock`, this check needs `run.excludeSupplierId`. The owner can still order from any option.
 
 ```json
 {

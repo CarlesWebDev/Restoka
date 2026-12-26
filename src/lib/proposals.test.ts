@@ -6,6 +6,7 @@ import { GET as proposalsRoute } from "@/app/api/proposals/route";
 import { POST as createOrderRoute } from "@/app/api/purchase-orders/route";
 import { AGENT_RUNS_PER_CAFE, logTool, startAgentRun, type AgentRun } from "./agent";
 import type { Access } from "./api";
+import { addPrice, createSupplier } from "./cafe-data";
 import { pool } from "./db";
 import { createOrderDraft, getOrder, markOutOfStock, rejectOrder } from "./orders";
 import { createProposal, type ProposalInput } from "./proposals";
@@ -301,6 +302,51 @@ describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
     expect((await start()).excludeSupplierId).toBe(c);
     // The one the caller names wins, also when it is written in capitals.
     expect((await start(b.toUpperCase())).excludeSupplierId).toBe(b);
+  }, 30_000);
+
+  test("a recommended order must be the cheapest offer", async () => {
+    const account = await newAccount();
+    const { cafeId } = account;
+    const { milk, cocoa, a, b, c } = account.story;
+    const raised = { ingredientId: milk, packSize: 1_000, pricePerPack: 22_000, minOrderPacks: 60 };
+    await addPrice(cafeId, a, raised);
+    const newRun = (excludeSupplierId?: string) =>
+      startAgentRun(account, { supplierMessage: "Harga naik.", excludeSupplierId });
+    const order = (supplierId: string, isRecommended = true) =>
+      ({ type: "order" as const, supplierId, explanation: "Uji", isRecommended });
+    const propose = (run: AgentRun, type: ProposalInput["type"], options: ProposalInput["options"], ingredientId = milk) =>
+      createProposal(run, { ingredientId, type, summary: "Uji", options });
+
+    // The bad recommendation seen with the real model. The error names the better
+    // offer, and the same run can try again.
+    const run = await newRun();
+    const refused = propose(run, "price_increase", [order(a)]);
+    await expect(refused).rejects.toMatchObject({ status: 400, code: "INVALID_INPUT" });
+    await expect(refused).rejects.toThrow(`Pemasok C (supplierId ${c}): 36 pak, total Rp640.000`);
+    const saved = await propose(run, "price_increase", [order(c), order(a, false)]);
+
+    // The owner may still pick the expensive one by hand.
+    const byHand = await createOrderDraft(cafeId, { proposalOptionId: saved.options[1].id, actor: "owner" });
+    expect(byHand).toMatchObject({ supplierId: a, totalCost: 1_320_000 });
+
+    await expect(propose(await newRun(), "low_stock", [order(b)])).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    // With C known to be out of stock, B is the cheapest one left.
+    const withoutC = await newRun(c);
+    await expect(propose(withoutC, "out_of_stock", [order(a)])).rejects.toThrow("Pemasok B");
+    const { proposalId } = await propose(withoutC, "out_of_stock", [order(b)]);
+    const { rows } = await pool.query(
+      "SELECT order_qty, total_cost FROM proposal_options WHERE proposal_id = $1",
+      [proposalId],
+    );
+    expect(rows).toEqual([{ order_qty: 36_000, total_cost: 717_000 }]);
+
+    // A sole supplier is fine, and so is either side of a tie.
+    await propose(await newRun(), "price_increase", [order(a)], cocoa);
+    const twin = await createSupplier(cafeId, { name: "Pemasok D", phone: "6200000000004", shippingCost: 0 });
+    await addPrice(cafeId, twin.id, { ingredientId: cocoa, packSize: 1_000, pricePerPack: 95_000, minOrderPacks: 2 });
+    await propose(await newRun(), "price_increase", [order(a)], cocoa);
+    await propose(await newRun(), "price_increase", [order(twin.id)], cocoa);
   }, 30_000);
 
   test("the usage limit holds", async () => {

@@ -81,6 +81,8 @@ export async function createProposal(run: AgentRun, input: ProposalInput) {
     ingredientId,
     excludeSupplierId: run.excludeSupplierId ?? undefined,
   });
+  // Without knowing who ran out, the cheapest offer may be that supplier's.
+  const mustRecommendCheapest = type !== "out_of_stock" || run.excludeSupplierId !== null;
 
   const proposalId = await withTransaction(async (db) => {
     const { rows } = await db.query(
@@ -103,6 +105,15 @@ export async function createProposal(run: AgentRun, input: ProposalInput) {
         const offer = offers.find((item) => item.supplierId === option.supplierId);
         if (!offer) {
           throw new ApiError(400, "INVALID_INPUT", "Biaya dari pemasok ini tidak bisa dihitung.");
+        }
+        // Offers are sorted by cost per usable unit. The owner can still pick any option.
+        const [best] = offers;
+        if (option.isRecommended && mustRecommendCheapest && offer.costPerUnit > best.costPerUnit) {
+          throw new ApiError(
+            400,
+            "INVALID_INPUT",
+            `Rekomendasi ini bukan yang termurah untuk bahan ini. Rekomendasikan ${best.supplierName} (supplierId ${best.supplierId}): ${best.packs} pak, total Rp${best.totalCost.toLocaleString("id-ID")}.`,
+          );
         }
         numbers = { supplierId: offer.supplierId, orderQty: offer.orderQty,
           wasteQty: offer.wasteQty, totalCost: offer.totalCost };
