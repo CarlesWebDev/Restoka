@@ -95,6 +95,8 @@ $env:TEST_DATABASE_URL="<connection-string-neon-dev>"
 bun --env-file=.env.local test src/lib/agent-runner.test.ts
 ```
 
+Respons `POST /api/agent` (401, 403, 400, 404, 429, JSON, dan SSE) diuji di [src/lib/agent-route.test.ts](../src/lib/agent-route.test.ts) dengan model palsu, jadi tidak butuh API key.
+
 ## Hasil Uji End-to-End Terakhir
 
 Seluruh tes dijalankan pada database Neon `dev` dengan model `ds/deepseek-v4-flash`:

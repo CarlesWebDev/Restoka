@@ -46,7 +46,7 @@ export async function createTestUser() {
   };
 }
 
-type ModelReply = { tool: string; args: object } | { text: string };
+type ModelReply = { tool: string; args: object } | { text: string } | { failure: string };
 
 // Replaces fetch with a model that gives these replies in order, so no request
 // leaves the machine. A reply may be a function, for ids known only during the run.
@@ -62,6 +62,7 @@ export function mockModel(replies: (ModelReply | ((results: unknown[]) => ModelR
     const entry = replies[next++];
     if (!entry) throw new Error("The model was called more often than the test expects");
     const reply = typeof entry === "function" ? entry(results()) : entry;
+    if ("failure" in reply) return new Response(reply.failure, { status: 502 });
     const message =
       "text" in reply
         ? { content: reply.text }
