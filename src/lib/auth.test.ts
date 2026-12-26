@@ -37,10 +37,14 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     return mail?.text.match(/\b\d{6}\b/)?.[0];
   }
 
+  // What the code screen sends: the code and the password typed at sign-up.
+  const verify = ({ email, password }: { email: string; password: string }, otp = lastCode(email)) =>
+    call("/email-otp/verify-email", { email, otp, password });
+
   async function verifiedAccount() {
     const account = newAccount();
     await call("/sign-up/email", account);
-    expect((await call("/email-otp/verify-email", { email: account.email, otp: lastCode(account.email) })).status).toBe(200);
+    expect((await verify(account)).status).toBe(200);
     return account;
   }
 
@@ -67,10 +71,55 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     await call("/sign-up/email", account);
     const otp = lastCode(account.email);
 
-    expect((await call("/email-otp/verify-email", { email: account.email, otp })).status).toBe(200);
+    expect((await verify(account, otp)).status).toBe(200);
     expect((await call("/sign-in/email", account)).status).toBe(200);
-    expect((await call("/email-otp/verify-email", { email: account.email, otp })).status).not.toBe(200);
+    expect((await verify(account, otp)).status).not.toBe(200);
   });
+
+  test("the password sent with the code wins, whoever signed up first or last", async () => {
+    for (const attackerFirst of [true, false]) {
+      const victim = newAccount("victim-password-1");
+      const attacker = { ...victim, password: "attacker-password-1" };
+      for (const account of attackerFirst ? [attacker, victim] : [victim, attacker]) {
+        expect((await call("/sign-up/email", account)).status).toBe(200);
+      }
+      await call("/email-otp/send-verification-otp", { email: victim.email, type: "email-verification" });
+
+      expect((await verify(victim)).status).toBe(200);
+      expect((await call("/sign-in/email", attacker)).status).toBe(401);
+      expect((await call("/sign-in/email", victim)).status).toBe(200);
+    }
+  }, 20_000);
+
+  test("a code without a valid password is refused and not used up", async () => {
+    const account = newAccount();
+    await call("/sign-up/email", account);
+    const otp = lastCode(account.email);
+    for (const password of [undefined, "1234567", "x".repeat(129)]) {
+      const refused = await call("/email-otp/verify-email", { email: account.email, otp, password });
+      expect(refused.status).toBe(400);
+      expect(refused.json.code).toBe(password && password.length > 8 ? "PASSWORD_TOO_LONG" : "PASSWORD_TOO_SHORT");
+    }
+    expect((await verify(account, otp)).status).toBe(200);
+  }, 15_000);
+
+  test("a verification code cannot change the password of a verified account", async () => {
+    const account = await verifiedAccount();
+    await call("/email-otp/send-verification-otp", { email: account.email, type: "email-verification" });
+    await verify({ ...account, password: "other-password-1" });
+    expect((await call("/sign-in/email", account)).status).toBe(200);
+  }, 15_000);
+
+  test("sign-in by code is off", async () => {
+    const account = await verifiedAccount();
+    const send = await call("/email-otp/send-verification-otp", { email: account.email, type: "sign-in" });
+    expect(send.status).toBe(400);
+    const { rowCount } = await pool.query("SELECT 1 FROM verification WHERE identifier LIKE $1", [
+      `%sign-in%${account.email}%`,
+    ]);
+    expect(rowCount).toBe(0);
+    expect((await call("/sign-in/email-otp", { email: account.email, otp: "000000" })).status).toBe(404);
+  }, 15_000);
 
   test("three wrong codes block the code", async () => {
     const account = newAccount();
@@ -79,9 +128,9 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     const wrong = otp === "000000" ? "111111" : "000000";
 
     for (let i = 0; i < 3; i++) {
-      expect((await call("/email-otp/verify-email", { email: account.email, otp: wrong })).status).not.toBe(200);
+      expect((await verify(account, wrong)).status).not.toBe(200);
     }
-    expect((await call("/email-otp/verify-email", { email: account.email, otp })).status).not.toBe(200);
+    expect((await verify(account, otp)).status).not.toBe(200);
   });
 
   test("the code is not stored as plain text", async () => {
@@ -97,6 +146,10 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
 
   test("a forgotten password is reset with a code", async () => {
     const account = await verifiedAccount();
+    const { cookie } = await call("/sign-in/email", account);
+    const open = () =>
+      ingredientsRoute(new Request("http://localhost:3000/api/ingredients", { headers: { cookie } }), undefined);
+    expect((await open()).status).toBe(200);
     expect((await call("/email-otp/request-password-reset", { email: account.email })).status).toBe(200);
     const mail = sentMails.filter((m) => m.to === account.email).at(-1);
     expect(mail?.subject).toBe("Kode reset password Restoka");
@@ -109,7 +162,9 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     expect(reset.status).toBe(200);
     expect((await call("/sign-in/email", account)).status).not.toBe(200);
     expect((await call("/sign-in/email", { ...account, password: "new-password-456" })).status).toBe(200);
-  });
+    // Someone who was already signed in is signed out.
+    expect((await open()).status).toBe(401);
+  }, 15_000);
 
   test("email capitals do not matter", async () => {
     const account = await verifiedAccount();

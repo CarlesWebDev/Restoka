@@ -64,7 +64,7 @@ Codes are 6 digits, valid for 5 minutes, with 3 attempts. A password needs at le
 ### Sign up with email
 
 1. `POST /api/auth/sign-up/email` with `{ "name": "Budi", "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and mails a code. It answers 200 even when the email is already registered, so nobody can find out which emails have accounts: always say "Cek email kamu".
-2. `POST /api/auth/email-otp/verify-email` with `{ "email": "budi@example.com", "otp": "123456" }`. Answers 200 and marks the email verified.
+2. `POST /api/auth/email-otp/verify-email` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-123" }`. Answers 200 and marks the email verified. `password` is required: send the one typed at sign-up, or at sign-in after `EMAIL_NOT_VERIFIED`. It becomes the account's password, so someone who signed up with this email first cannot get in. better-auth's `verifyEmail` type does not list `password`, so call it with `authClient.$fetch("/email-otp/verify-email", { method: "POST", body: { email, otp, password } })`.
 3. `POST /api/auth/sign-in/email` with `{ "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and sets the session cookie. The cafe is created on the first API request after that.
 
 A new code: `POST /api/auth/email-otp/send-verification-otp` with `{ "email": "budi@example.com", "type": "email-verification" }`. Answers 200 `{ "success": true }`.
@@ -74,13 +74,14 @@ Capitals in the email do not matter.
 ### Forgotten password
 
 1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` and mails a code, also for an email with no account. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
-2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working.
+2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working, and every device is signed out.
 
 ### Account errors
 
 | Status | `code` | When | What the UI should do |
 |---|---|---|---|
-| 400 | `PASSWORD_TOO_SHORT` | Password under 8 characters | "Password minimal 8 karakter." |
+| 400 | `PASSWORD_TOO_SHORT` | Password under 8 characters, or missing with the code | "Password minimal 8 karakter." |
+| 400 | `PASSWORD_TOO_LONG` | Password over 128 characters | "Password maksimal 128 karakter." |
 | 400 | `INVALID_OTP` | Wrong or expired code | "Kode salah atau sudah kedaluwarsa." Offer a new code |
 | 403 | `TOO_MANY_ATTEMPTS` | 3 wrong tries; the right code is refused too | "Terlalu banyak percobaan. Minta kode baru." |
 | 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen |

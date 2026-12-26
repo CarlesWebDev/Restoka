@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins";
 import { pool } from "./db";
 import { sendMail } from "./mail";
@@ -11,7 +12,50 @@ const codeSubjects: Record<string, string> = {
 export const auth = betterAuth({
   database: pool,
   // Sign-in waits until the email is verified with a code (emailOTP below).
-  emailAndPassword: { enabled: true, requireEmailVerification: true },
+  // A password reset signs out every device, so an intruder does not stay in.
+  emailAndPassword: { enabled: true, requireEmailVerification: true, revokeSessionsOnPasswordReset: true },
+  // Anyone can sign up with someone else's email, so a password or session from
+  // before the code proves nothing. Both go, and the hook below saves the password
+  // sent with the code. If that fails, the owner still gets in with a reset.
+  emailVerification: {
+    beforeEmailVerification: async (user) => {
+      if (user.emailVerified) return;
+      await pool.query(`DELETE FROM session WHERE "userId" = $1`, [user.id]);
+      await pool.query(`DELETE FROM account WHERE "userId" = $1`, [user.id]);
+    },
+  },
+  // Sign-in by code is not offered.
+  disabledPaths: ["/sign-in/email-otp"],
+  hooks: {
+    before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/email-otp/send-verification-otp" && ctx.body?.type === "sign-in") {
+        throw new APIError("BAD_REQUEST", { code: "INVALID_OTP_TYPE", message: "Sign-in by code is off" });
+      }
+      if (ctx.path !== "/email-otp/verify-email") return;
+      // Checked before the code is used, so a bad password does not waste it.
+      const { minPasswordLength, maxPasswordLength } = ctx.context.password.config;
+      const password: unknown = ctx.body?.password;
+      if (typeof password !== "string" || password.length < minPasswordLength) {
+        throw new APIError("BAD_REQUEST", { code: "PASSWORD_TOO_SHORT", message: "Password too short" });
+      }
+      if (password.length > maxPasswordLength) {
+        throw new APIError("BAD_REQUEST", { code: "PASSWORD_TOO_LONG", message: "Password too long" });
+      }
+    }),
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== "/email-otp/verify-email") return;
+      const userId = (ctx.context.returned as { user?: { id: string } } | undefined)?.user?.id;
+      if (!userId) return; // The code was refused.
+      // An account that was verified before keeps its logins and its password.
+      if ((await ctx.context.internalAdapter.findAccounts(userId)).length) return;
+      await ctx.context.internalAdapter.createAccount({
+        userId,
+        providerId: "credential",
+        accountId: userId,
+        password: await ctx.context.password.hash(ctx.body.password),
+      });
+    }),
+  },
   // A Google sign-in for an email already registered with a password is refused
   // with account_not_linked. The UI then asks for that password and calls
   // linkSocial, so nobody can take an account by registering its email first.
@@ -31,7 +75,7 @@ export const auth = betterAuth({
       storeOTP: "hashed",
       sendVerificationOTP: async ({ email, otp, type }) => {
         const subject = codeSubjects[type];
-        if (!subject) return; // Sign-in by code is not offered.
+        if (!subject) return;
         await sendMail({
           to: email,
           subject,
