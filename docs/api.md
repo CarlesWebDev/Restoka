@@ -384,7 +384,7 @@ This example is shortened. The real response has the full order object and the f
 
 ### POST /api/agent
 
-Runs the AI agent once. It can save one proposal and draft orders for it. It never approves or sends an order. Access: `purchase_orders`, create. Errors: 404 for an unknown `sourceOrderId`, 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
+Runs the AI agent once. It can save one proposal and draft orders for it. It never approves or sends an order. Access: `purchase_orders`, create. Errors: 404 for an unknown `sourceOrderId`, 429 `AGENT_LIMIT` after 20 runs per cafe (5 while the account is younger than a day), or 300 for the whole app, in 24 hours.
 
 Every field is optional. Send `{}` to check for low stock.
 
@@ -471,7 +471,7 @@ For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functio
 - Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures. A tool name that does not exist is logged as `unknown_tool`.
 - The model sends ids, choices, and explanations, never money or quantities. The backend computes them and ignores any it receives.
 - The agent can create a proposal and a draft. It has no tool to approve, reject, send, or mark out of stock.
-- `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
+- `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe (5 while the account is younger than a day), or 300 for the whole app, in 24 hours.
 
 ### Tools
 
