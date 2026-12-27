@@ -37,4 +37,6 @@ Isi dua variabel ini:
 2. Email "Kode verifikasi Restoka" harus datang dalam satu menit. Kalau tidak, cek folder spam, lalu buka **Emails** di Resend untuk melihat statusnya.
 3. Coba juga **Lupa password** dan pastikan email "Kode reset password Restoka" datang.
 
+Restoka mengirim paling banyak 90 email kode dalam 24 jam, di bawah kuota paket gratis Resend (100 per hari). Kalau paketnya dinaikkan, ubah `CODE_MAILS_PER_DAY` di `src/lib/code-limit.ts`.
+
 Kalau Resend menolak, server mencatat `Resend failed with status <angka>` tanpa isi kodenya. Penyebab paling umum: domain belum Verified atau `EMAIL_FROM` memakai domain lain.

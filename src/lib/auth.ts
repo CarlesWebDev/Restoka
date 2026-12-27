@@ -1,6 +1,8 @@
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins";
+import { z } from "zod";
+import { countCodeMail, reserveCode } from "./code-limit";
 import { pool } from "./db";
 import { sendMail } from "./mail";
 
@@ -8,6 +10,15 @@ const codeSubjects: Record<string, string> = {
   "email-verification": "Kode verifikasi Restoka",
   "forget-password": "Kode reset password Restoka",
 };
+
+// Every endpoint that can mail a code.
+const codePaths = new Set([
+  "/sign-up/email",
+  "/send-verification-email",
+  "/email-otp/send-verification-otp",
+  "/email-otp/request-password-reset",
+  "/forget-password/email-otp",
+]);
 
 export const auth = betterAuth({
   database: pool,
@@ -31,15 +42,23 @@ export const auth = betterAuth({
       if (ctx.path === "/email-otp/send-verification-otp" && ctx.body?.type === "sign-in") {
         throw new APIError("BAD_REQUEST", { code: "INVALID_OTP_TYPE", message: "Sign-in by code is off" });
       }
-      if (ctx.path !== "/email-otp/verify-email") return;
-      // Checked before the code is used, so a bad password does not waste it.
-      const { minPasswordLength, maxPasswordLength } = ctx.context.password.config;
-      const password: unknown = ctx.body?.password;
-      if (typeof password !== "string" || password.length < minPasswordLength) {
-        throw new APIError("BAD_REQUEST", { code: "PASSWORD_TOO_SHORT", message: "Password too short" });
+      if (ctx.path === "/email-otp/verify-email" || ctx.path === "/sign-up/email") {
+        // Checked first, so a bad password does not use up the code or start the wait.
+        const { minPasswordLength, maxPasswordLength } = ctx.context.password.config;
+        const password: unknown = ctx.body?.password;
+        if (typeof password !== "string" || password.length < minPasswordLength) {
+          throw new APIError("BAD_REQUEST", { code: "PASSWORD_TOO_SHORT", message: "Password too short" });
+        }
+        if (password.length > maxPasswordLength) {
+          throw new APIError("BAD_REQUEST", { code: "PASSWORD_TOO_LONG", message: "Password too long" });
+        }
       }
-      if (password.length > maxPasswordLength) {
-        throw new APIError("BAD_REQUEST", { code: "PASSWORD_TOO_LONG", message: "Password too long" });
+      if (codePaths.has(ctx.path)) {
+        const email = z.email().safeParse(ctx.body?.email);
+        // better-auth refuses a bad address itself.
+        if (email.success && !(await reserveCode(email.data))) {
+          throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_CODES", message: "Too many codes, try again later" });
+        }
       }
     }),
     after: createAuthMiddleware(async (ctx) => {
@@ -76,6 +95,7 @@ export const auth = betterAuth({
       sendVerificationOTP: async ({ email, otp, type }) => {
         const subject = codeSubjects[type];
         if (!subject) return;
+        await countCodeMail(email);
         await sendMail({
           to: email,
           subject,

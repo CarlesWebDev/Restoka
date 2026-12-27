@@ -2,6 +2,7 @@ import { createTestUser, testDatabaseUrl } from "./test-helpers";
 import { afterAll, describe, expect, test } from "bun:test";
 import { GET as ingredientsRoute } from "@/app/api/ingredients/route";
 import { auth } from "./auth";
+import { reserveCode } from "./code-limit";
 import { pool } from "./db";
 import { sentMails } from "./mail";
 
@@ -36,6 +37,16 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     const mail = sentMails.filter((m) => m.to === email).at(-1);
     return mail?.text.match(/\b\d{6}\b/)?.[0];
   }
+
+  // Pretends the last code for this address was asked for more than a minute ago.
+  const minuteLater = (email: string) =>
+    pool.query(
+      `UPDATE verification SET "createdAt" = "createdAt" - interval '61 seconds' WHERE identifier = $1`,
+      [`mail-request:${email}`],
+    );
+  const askCode = (email: string) =>
+    call("/email-otp/send-verification-otp", { email, type: "email-verification" });
+  const mailsTo = (email: string) => sentMails.filter((m) => m.to === email).length;
 
   // What the code screen sends: the code and the password typed at sign-up.
   const verify = ({ email, password }: { email: string; password: string }, otp = lastCode(email)) =>
@@ -82,8 +93,9 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
       const attacker = { ...victim, password: "attacker-password-1" };
       for (const account of attackerFirst ? [attacker, victim] : [victim, attacker]) {
         expect((await call("/sign-up/email", account)).status).toBe(200);
+        await minuteLater(victim.email);
       }
-      await call("/email-otp/send-verification-otp", { email: victim.email, type: "email-verification" });
+      expect((await askCode(victim.email)).status).toBe(200);
 
       expect((await verify(victim)).status).toBe(200);
       expect((await call("/sign-in/email", attacker)).status).toBe(401);
@@ -105,9 +117,57 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
 
   test("a verification code cannot change the password of a verified account", async () => {
     const account = await verifiedAccount();
-    await call("/email-otp/send-verification-otp", { email: account.email, type: "email-verification" });
+    await minuteLater(account.email);
+    expect((await askCode(account.email)).status).toBe(200);
     await verify({ ...account, password: "other-password-1" });
     expect((await call("/sign-in/email", account)).status).toBe(200);
+  }, 15_000);
+
+  test("one code per minute for each address, and the first one stays valid", async () => {
+    const account = newAccount();
+    await call("/sign-up/email", account);
+    for (const email of [account.email, account.email.toUpperCase()]) {
+      const refused = await askCode(email);
+      expect(refused.status).toBe(429);
+      expect(refused.json.code).toBe("TOO_MANY_CODES");
+    }
+    // The other ways to get a code mailed share the limit.
+    for (const path of ["/email-otp/request-password-reset", "/forget-password/email-otp", "/send-verification-email"]) {
+      expect((await call(path, { email: account.email })).status).toBe(429);
+    }
+    expect(mailsTo(account.email)).toBe(1);
+    expect((await verify(account)).status).toBe(200);
+  }, 15_000);
+
+  test("five codes per hour for each address", async () => {
+    const account = newAccount();
+    await call("/sign-up/email", account);
+    for (let i = 0; i < 4; i++) {
+      await minuteLater(account.email);
+      expect((await askCode(account.email)).status).toBe(200);
+    }
+    await minuteLater(account.email);
+    expect((await askCode(account.email)).status).toBe(429);
+    expect(mailsTo(account.email)).toBe(5);
+  }, 20_000);
+
+  test("an address without an account gets the same answers and no mail", async () => {
+    const { email } = newAccount();
+    expect((await call("/email-otp/request-password-reset", { email })).status).toBe(200);
+    expect((await call("/email-otp/request-password-reset", { email })).status).toBe(429);
+    expect(mailsTo(email)).toBe(0);
+    // Only mail that was sent counts toward the daily total.
+    const { rowCount } = await pool.query("SELECT 1 FROM verification WHERE identifier = $1", [`mail-sent:${email}`]);
+    expect(rowCount).toBe(0);
+  }, 15_000);
+
+  test("the daily total stops every new code", async () => {
+    const account = newAccount();
+    await call("/sign-up/email", account);
+    const { email } = newAccount();
+    // The mail above counts, so a total of 1 is used up.
+    expect(await reserveCode(email, 1)).toBe(false);
+    expect(await reserveCode(email)).toBe(true);
   }, 15_000);
 
   test("sign-in by code is off", async () => {
@@ -150,6 +210,7 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     const open = () =>
       ingredientsRoute(new Request("http://localhost:3000/api/ingredients", { headers: { cookie } }), undefined);
     expect((await open()).status).toBe(200);
+    await minuteLater(account.email);
     expect((await call("/email-otp/request-password-reset", { email: account.email })).status).toBe(200);
     const mail = sentMails.filter((m) => m.to === account.email).at(-1);
     expect(mail?.subject).toBe("Kode reset password Restoka");
@@ -179,6 +240,8 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     expect((await call("/sign-up/email", account)).status).not.toBe(200);
     const { rowCount } = await pool.query(`SELECT 1 FROM "user" WHERE email = $1`, [account.email]);
     expect(rowCount).toBe(0);
+    // The owner can correct it at once: a refused sign-up does not start the wait.
+    expect((await call("/sign-up/email", { ...account, password: "test-password-123" })).status).toBe(200);
   });
 
   test("a new account gets an empty cafe", async () => {

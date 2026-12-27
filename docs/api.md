@@ -69,6 +69,8 @@ Codes are 6 digits, valid for 5 minutes, with 3 attempts. A password needs at le
 
 A new code: `POST /api/auth/email-otp/send-verification-otp` with `{ "email": "budi@example.com", "type": "email-verification" }`. Answers 200 `{ "success": true }`.
 
+Each address can ask for one code per minute and 5 per hour, and the whole app mails at most 90 codes in 24 hours. Sign-up, a new code, and a password reset share these limits. Over a limit, the answer is 429 `TOO_MANY_CODES` and the code mailed last still works. Disable the "Kirim ulang" button for 60 seconds.
+
 Capitals in the email do not matter.
 
 ### Forgotten password
@@ -84,7 +86,8 @@ Capitals in the email do not matter.
 | 400 | `PASSWORD_TOO_LONG` | Password over 128 characters | "Password maksimal 128 karakter." |
 | 400 | `INVALID_OTP` | Wrong or expired code | "Kode salah atau sudah kedaluwarsa." Offer a new code |
 | 403 | `TOO_MANY_ATTEMPTS` | 3 wrong tries; the right code is refused too | "Terlalu banyak percobaan. Minta kode baru." |
-| 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen |
+| 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen, also when that answers 429 |
+| 429 | `TOO_MANY_CODES` | A code was asked for less than a minute ago, or the hourly or daily limit is reached | "Kode baru saja dikirim. Cek email kamu, atau coba lagi nanti." |
 | 401 | `INVALID_EMAIL_OR_PASSWORD` | Wrong email or password | "Email atau password salah." |
 
 ### Google with an email that already has a password
