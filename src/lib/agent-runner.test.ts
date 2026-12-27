@@ -1,4 +1,4 @@
-import { testDatabaseUrl } from "./test-helpers";
+import { mockModel, testDatabaseUrl } from "./test-helpers";
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { listLogs, startAgentRun } from "./agent";
 import { parseSupplierMessage, runRestokaAgent } from "./agent-runner";
@@ -58,10 +58,9 @@ test.skipIf(!testDatabaseUrl || !hasLlmKey)(
     const run = await startAgentRun(access, {
       supplierMessage: "Maaf kak, susu UHT lagi kosong sampai minggu depan.",
       sourceOrderId: account.story.sentOrderId,
-    });
-    const result = await runRestokaAgent(run, {
       excludeSupplierId: account.story.c,
     });
+    const result = await runRestokaAgent(run);
 
     console.log("OUT_OF_STOCK result:", JSON.stringify(result, null, 2));
     expect(result.proposalId).toBeTruthy();
@@ -165,3 +164,84 @@ test("a missing key does not show the variable name to the user", async () => {
     else process.env.DEEPSEEK_API_KEY = savedKey;
   }
 });
+
+test.skipIf(!testDatabaseUrl)(
+  "the supplier that ran out stays excluded whatever the model sends",
+  async () => {
+    const account = await createStoryUser();
+    cleanups.push(account.cleanup);
+    const { milk, b, c } = account.story;
+    const run = await startAgentRun(account, { supplierMessage: "Susu habis.", excludeSupplierId: c });
+    const proposal = (supplierId: string) => ({
+      tool: "create_proposal",
+      args: {
+        ingredientId: milk,
+        type: "out_of_stock",
+        summary: "Uji",
+        options: [{ type: "order", supplierId, explanation: "Uji", isRecommended: true }],
+      },
+    });
+    const model = mockModel([
+      { tool: "compare_suppliers", args: { ingredientId: milk, excludeSupplierId: b } },
+      { tool: "compare_suppliers", args: { ingredientId: milk, excludeSupplierId: "" } },
+      { tool: "compare_suppliers", args: { ingredientId: milk } },
+      proposal(c),
+      proposal(b),
+      { text: "Selesai." },
+    ]);
+    try {
+      const result = await runRestokaAgent(run);
+      const [other, empty, missing, refused] = model.results() as [
+        { supplierName: string }[], { supplierName: string }[], { supplierName: string }[], object,
+      ];
+      for (const offers of [other, empty, missing]) {
+        expect(offers.map((offer) => offer.supplierName)).toEqual(["Pemasok B", "Pemasok A"]);
+      }
+      expect(refused).toEqual({
+        error: "INVALID_INPUT",
+        message: "Pemasok ini sedang kehabisan stok. Pilih pemasok lain.",
+      });
+      // The model corrected itself, so the run still ends with a proposal.
+      expect(result.status).toBe("action_proposed");
+      expect(result.steps.map((step) => step.ok)).toEqual([true, true, true, false, true]);
+    } finally {
+      model.restore();
+    }
+  },
+  30_000,
+);
+
+test.skipIf(!testDatabaseUrl)(
+  "a low stock run without an excluded supplier drafts the cheapest one",
+  async () => {
+    const account = await createStoryUser();
+    cleanups.push(account.cleanup);
+    const { milk, c } = account.story;
+    const run = await startAgentRun(account, { supplierMessage: "Cek stok." });
+    const model = mockModel([
+      { tool: "compare_suppliers", args: { ingredientId: milk, excludeSupplierId: "" } },
+      {
+        tool: "create_proposal",
+        args: {
+          ingredientId: milk,
+          type: "low_stock",
+          summary: "Uji",
+          options: [{ type: "order", supplierId: c, explanation: "Uji", isRecommended: true }],
+        },
+      },
+      (results) => ({
+        tool: "create_purchase_order_draft",
+        args: { proposalOptionId: (results[1] as { options: { id: string }[] }).options[0].id },
+      }),
+      { text: "Selesai." },
+    ]);
+    try {
+      const result = await runRestokaAgent(run);
+      expect(model.results()[0]).toHaveLength(3);
+      expect(result.draftOrder).toMatchObject({ supplierId: c, totalCost: 640_000 });
+    } finally {
+      model.restore();
+    }
+  },
+  30_000,
+);

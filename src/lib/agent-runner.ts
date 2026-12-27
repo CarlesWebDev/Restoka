@@ -306,7 +306,6 @@ WORKFLOW (follow in order):
 export async function runRestokaAgent(
   run: AgentRun,
   options?: {
-    excludeSupplierId?: string;
     priceSupplierId?: string;
     onProgress?: (event: AgentProgressEvent) => void;
   },
@@ -314,7 +313,7 @@ export async function runRestokaAgent(
   const userContext = JSON.stringify({
     supplierMessage: run.supplierMessage,
     sourceOrderId: run.sourceOrderId,
-    excludeSupplierId: options?.excludeSupplierId ?? null,
+    excludeSupplierId: run.excludeSupplierId,
     priceSupplierId: options?.priceSupplierId ?? null,
   });
 
@@ -372,9 +371,10 @@ export async function runRestokaAgent(
               return compareSuppliers(run.cafeId, {
                 ingredientId: String(args.ingredientId ?? ""),
                 excludeSupplierId:
-                  typeof args.excludeSupplierId === "string"
+                  run.excludeSupplierId ??
+                  (typeof args.excludeSupplierId === "string" && args.excludeSupplierId
                     ? args.excludeSupplierId
-                    : options?.excludeSupplierId,
+                    : undefined),
               });
             case "calculate_menu_impact":
               return calculateMenuImpact(run.cafeId, {
