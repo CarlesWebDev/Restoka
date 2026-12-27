@@ -379,6 +379,62 @@ Same request, access, and errors as approve. Marks the order as sent and returns
 
 This example is shortened. The real response has the full order object and the full message.
 
+## Agent
+
+### POST /api/agent
+
+Runs the AI agent once. It can save one proposal and draft orders for it. It never approves or sends an order. Access: `purchase_orders`, create. Errors: 404 for an unknown `sourceOrderId`, 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
+
+Every field is optional. Send `{}` to check for low stock.
+
+```json
+{
+  "supplierMessage": "Maaf kak, susu UHT lagi kosong sampai minggu depan.",
+  "sourceOrderId": "55555555-5555-4555-8555-555555555555",
+  "excludeSupplierId": "44444444-4444-4444-8444-44444444444c",
+  "stream": false
+}
+```
+
+| Field | Use |
+|---|---|
+| `supplierMessage` | The supplier's text, at most 2,000 characters |
+| `sourceOrderId` | The order marked out of stock. The new draft replaces it |
+| `excludeSupplierId` | The supplier that ran out |
+| `priceSupplierId` | The supplier whose price went up. Save the new price first |
+| `stream` | `true` to get progress events |
+
+Response:
+
+```json
+{
+  "result": {
+    "runId": "66666666-6666-4666-8666-666666666666",
+    "status": "action_proposed",
+    "proposalId": "22222222-2222-4222-8222-222222222222",
+    "draftOrder": null,
+    "summary": "Pemasok B paling hemat untuk 4 hari.",
+    "steps": [{ "tool": "check_stock", "ok": true }]
+  }
+}
+```
+
+- `status` is `action_proposed`, `no_action_needed`, or `out_of_scope`. `proposalId` is `null` when no proposal was saved.
+- `draftOrder` is the order object, or `null`.
+- `summary` is written by the model and may contain Markdown. Show it as text or sanitized Markdown, never as raw HTML. For money and quantities, use the proposal and the order.
+- A run often takes 30 seconds or more, so use `stream` to show progress.
+
+With `"stream": true` or `Accept: text/event-stream`, the response is Server-Sent Events. Use `fetch` and read the body, because `EventSource` cannot send a POST.
+
+| Event | Data |
+|---|---|
+| `start` | `{ "runId": "…" }` |
+| `step` | `{ "type": "step", "tool": "check_stock", "status": "running" }`, then `ok` or `error` |
+| `done` | `{ "result": { … } }`, the same result as above |
+| `error` | `{ "code": "INTERNAL", "message": "…" }`. The HTTP status is already 200, so check for this event |
+
+Errors before the run starts, such as 401, 403, and 429, are normal JSON errors.
+
 ## Agent logs
 
 ### GET /api/agent-logs
@@ -405,7 +461,7 @@ Latest 100, newest first. Add `?proposalId=` to see one proposal. Access: `agent
 
 ## Agent functions
 
-For Fabian's AI SDK tools. These are TypeScript functions, not HTTP endpoints. Wrap each tool around them; do not write SQL in the agent.
+For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functions, not HTTP endpoints. Wrap each tool around them; do not write SQL in the agent.
 
 ### Rules
 
@@ -420,7 +476,7 @@ For Fabian's AI SDK tools. These are TypeScript functions, not HTTP endpoints. W
 
 | Tool | Function | Notes |
 |---|---|---|
-| `parse_supplier_message` | Fabian's | Turns the message into an ingredient name and a problem type |
+| `parse_supplier_message` | `parseSupplierMessage(message)` | Turns the message into an ingredient name and a problem type |
 | `check_stock` | `getStock(run.cafeId, ingredientId?)` | Stock, days left, status, substitutes. Gives the model the ids it needs |
 | `compare_suppliers` | `compareSuppliers(run.cafeId, { ingredientId, excludeSupplierId })` | Cheapest usable unit first. Exclude the supplier that ran out |
 | `calculate_menu_impact` | `calculateMenuImpact(run.cafeId, { ingredientId, supplierId })` | Extra cost per serving of each menu item that uses the ingredient, from the supplier's latest stored price against the one before it. Empty when there is only one price |

@@ -50,8 +50,6 @@ Setelah itu halaman stok menampilkan Susu UHT: terpakai 12.000 ml per hari, cuku
 2. Anggap Pemasok C membalas bahwa stoknya kosong. Tandai pesanan ke Pemasok C sebagai **Stok habis**.
 3. Tempel balasan pemasok, misalnya: "Maaf kak, susu UHT lagi kosong sampai minggu depan."
 
-> Catatan untuk tim: langkah 3.1 butuh agen yang membuat usulan stok menipis (`low_stock`) dari status kritis. Bagian ini milik Fabian dan perlu dipastikan sudah jalan sebelum penjurian.
-
 ## 4. Cocokkan hasilnya
 
 Agen membandingkan pemasok selain C dan memberi dua pilihan untuk kebutuhan 4 hari:
