@@ -2,7 +2,7 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { emailOTP } from "better-auth/plugins";
 import { z } from "zod";
-import { countCodeMail, reserveCode } from "./code-limit";
+import { CODE_MAILS_PER_DAY, countCodeMail, RESET_MAILS_KEPT, reserveCode } from "./code-limit";
 import { pool } from "./db";
 import { sendMail } from "./mail";
 
@@ -11,13 +11,13 @@ const codeSubjects: Record<string, string> = {
   "forget-password": "Kode reset password Restoka",
 };
 
-// Every endpoint that can mail a code.
-const codePaths = new Set([
-  "/sign-up/email",
-  "/send-verification-email",
-  "/email-otp/send-verification-otp",
-  "/email-otp/request-password-reset",
-  "/forget-password/email-otp",
+// Every endpoint that can mail a code, with the daily total at which it stops.
+const codePaths = new Map([
+  ["/sign-up/email", CODE_MAILS_PER_DAY - RESET_MAILS_KEPT],
+  ["/send-verification-email", CODE_MAILS_PER_DAY - RESET_MAILS_KEPT],
+  ["/email-otp/send-verification-otp", CODE_MAILS_PER_DAY - RESET_MAILS_KEPT],
+  ["/email-otp/request-password-reset", CODE_MAILS_PER_DAY],
+  ["/forget-password/email-otp", CODE_MAILS_PER_DAY],
 ]);
 
 export const auth = betterAuth({
@@ -53,10 +53,12 @@ export const auth = betterAuth({
           throw new APIError("BAD_REQUEST", { code: "PASSWORD_TOO_LONG", message: "Password too long" });
         }
       }
-      if (codePaths.has(ctx.path)) {
-        const email = z.email().safeParse(ctx.body?.email);
+      const dailyTotal = codePaths.get(ctx.path);
+      if (dailyTotal) {
+        // Lower case first, as better-auth does: some characters only become valid then.
+        const email = z.string().toLowerCase().pipe(z.email()).safeParse(ctx.body?.email);
         // better-auth refuses a bad address itself.
-        if (email.success && !(await reserveCode(email.data))) {
+        if (email.success && !(await reserveCode(email.data, dailyTotal))) {
           throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_CODES", message: "Too many codes, try again later" });
         }
       }
@@ -84,6 +86,11 @@ export const auth = betterAuth({
       clientId: process.env.GOOGLE_CLIENT_ID ?? "",
       clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
       prompt: "select_account",
+      // The app only uses the redirect. An ID token would be a login that a password
+      // reset cannot end.
+      disableIdTokenSignIn: true,
+      // No session until Google or a code has verified the email.
+      requireEmailVerification: true,
     },
   },
   plugins: [
@@ -95,6 +102,12 @@ export const auth = betterAuth({
       sendVerificationOTP: async ({ email, otp, type }) => {
         const subject = codeSubjects[type];
         if (!subject) return;
+        if (type === "forget-password") {
+          // A reset would verify the email but keep logins from before that. Sign-up with
+          // a code removes them, so an unverified account has to sign up again.
+          const { rowCount } = await pool.query(`SELECT 1 FROM "user" WHERE email = $1 AND "emailVerified"`, [email]);
+          if (!rowCount) return;
+        }
         await countCodeMail(email);
         await sendMail({
           to: email,

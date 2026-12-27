@@ -69,13 +69,13 @@ Codes are 6 digits, valid for 5 minutes, with 3 attempts. A password needs at le
 
 A new code: `POST /api/auth/email-otp/send-verification-otp` with `{ "email": "budi@example.com", "type": "email-verification" }`. Answers 200 `{ "success": true }`.
 
-Each address can ask for one code per minute and 5 per hour, and the whole app mails at most 90 codes in 24 hours. Sign-up, a new code, and a password reset share these limits. Over a limit, the answer is 429 `TOO_MANY_CODES` and the code mailed last still works. Disable the "Kirim ulang" button for 60 seconds.
+Each address can ask for one code per minute and 5 per hour, and the whole app mails at most 90 codes in 24 hours. Sign-up, a new code, and a password reset share these limits, but the last 20 of the 90 are kept for password resets. Over a limit, the answer is 429 `TOO_MANY_CODES` and the code mailed last still works. Disable the "Kirim ulang" button for 60 seconds.
 
 Capitals in the email do not matter.
 
 ### Forgotten password
 
-1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` and mails a code, also for an email with no account. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
+1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` also for an email with no account. Only an account with a verified email gets the code; with an unverified one, sign up again. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
 2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working, and every device is signed out.
 
 ### Account errors
@@ -99,7 +99,9 @@ Google sign-in never joins an existing account by itself, so nobody can take an 
 3. Show "Email ini sudah terdaftar. Masukkan password-nya untuk menghubungkan Google." with a password field, and sign in with `authClient.signIn.email`.
 4. Once signed in, call `authClient.linkSocial({ provider: "google", callbackURL: "/" })`. From then on both Google and the password sign in to the same account and the same cafe.
 
-This flow is checked by hand in a browser; the tests only check that automatic linking is off.
+If Google has not verified the email, the browser goes to `errorCallbackURL` with `?error=email_not_verified` and there is no session. Show "Email Google ini belum terverifikasi. Daftar dengan email dan password." Only this redirect works: `signIn.social` with an `idToken` answers 404.
+
+This flow is checked by hand in a browser; the tests only check the settings: no automatic linking, no ID token, no session for an unverified email.
 
 ## Stock
 

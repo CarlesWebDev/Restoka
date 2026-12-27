@@ -1,8 +1,8 @@
 import { createTestUser, testDatabaseUrl } from "./test-helpers";
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { GET as ingredientsRoute } from "@/app/api/ingredients/route";
 import { auth } from "./auth";
-import { reserveCode } from "./code-limit";
+import * as codeLimit from "./code-limit";
 import { pool } from "./db";
 import { sentMails } from "./mail";
 
@@ -126,7 +126,8 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
   test("one code per minute for each address, and the first one stays valid", async () => {
     const account = newAccount();
     await call("/sign-up/email", account);
-    for (const email of [account.email, account.email.toUpperCase()]) {
+    // U+212A (Kelvin sign) becomes a plain k in lower case.
+    for (const email of [account.email, account.email.toUpperCase(), account.email.replace("k", "\u212A")]) {
       const refused = await askCode(email);
       expect(refused.status).toBe(429);
       expect(refused.json.code).toBe("TOO_MANY_CODES");
@@ -166,8 +167,29 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
     await call("/sign-up/email", account);
     const { email } = newAccount();
     // The mail above counts, so a total of 1 is used up.
-    expect(await reserveCode(email, 1)).toBe(false);
-    expect(await reserveCode(email)).toBe(true);
+    expect(await codeLimit.reserveCode(email, 1)).toBe(false);
+    expect(await codeLimit.reserveCode(email, codeLimit.CODE_MAILS_PER_DAY)).toBe(true);
+  }, 15_000);
+
+  test("sign-ups leave part of the daily total to password resets", async () => {
+    const reserve = spyOn(codeLimit, "reserveCode");
+    try {
+      const account = newAccount();
+      await call("/sign-up/email", account);
+      expect(reserve).toHaveBeenLastCalledWith(account.email, codeLimit.CODE_MAILS_PER_DAY - codeLimit.RESET_MAILS_KEPT);
+      await call("/email-otp/request-password-reset", { email: account.email });
+      expect(reserve).toHaveBeenLastCalledWith(account.email, codeLimit.CODE_MAILS_PER_DAY);
+    } finally {
+      reserve.mockRestore();
+    }
+  }, 15_000);
+
+  test("an unverified account gets no reset code", async () => {
+    const account = newAccount();
+    await call("/sign-up/email", account);
+    await minuteLater(account.email);
+    expect((await call("/email-otp/request-password-reset", { email: account.email })).status).toBe(200);
+    expect(mailsTo(account.email)).toBe(1);
   }, 15_000);
 
   test("sign-in by code is off", async () => {
@@ -262,5 +284,12 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
 
   test("Google does not link to an existing account by itself", () => {
     expect(auth.options.account?.accountLinking?.disableImplicitLinking).toBe(true);
+  });
+
+  test("a Google ID token is not a sign-in, and an unverified Google email gets no session", async () => {
+    const signIn = await call("/sign-in/social", { provider: "google", idToken: { token: "any" } });
+    expect(signIn.status).toBe(404);
+    expect(signIn.json.code).toBe("ID_TOKEN_NOT_SUPPORTED");
+    expect(auth.options.socialProviders.google.requireEmailVerification).toBe(true);
   });
 });
