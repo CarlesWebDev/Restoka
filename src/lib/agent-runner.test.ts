@@ -245,3 +245,30 @@ test.skipIf(!testDatabaseUrl)(
   },
   30_000,
 );
+
+test.skipIf(!testDatabaseUrl)(
+  "a tool name the model made up is not logged as an action",
+  async () => {
+    const account = await createStoryUser();
+    cleanups.push(account.cleanup);
+    const run = await startAgentRun(account, { supplierMessage: "Cek stok." });
+    const model = mockModel([
+      { tool: "agent_run", args: {} },
+      { tool: "approve_order", args: {} },
+      { text: "Selesai." },
+    ]);
+    try {
+      const result = await runRestokaAgent(run);
+      expect(result.steps).toEqual([
+        { tool: "unknown_tool", ok: false },
+        { tool: "unknown_tool", ok: false },
+      ]);
+      const logs = await listLogs(account.cafeId);
+      // agent_run rows count toward the daily limit, so only the real start may be one.
+      expect(logs.map((log) => log.action)).toEqual(["unknown_tool", "unknown_tool", "agent_run"]);
+    } finally {
+      model.restore();
+    }
+  },
+  30_000,
+);

@@ -284,6 +284,8 @@ const agentTools: ToolDefinition[] = [
   },
 ];
 
+const toolNames = new Set(agentTools.map((tool) => tool.function.name));
+
 const AGENT_SYSTEM_PROMPT = `You are Restoka's AI procurement agent for a cafe owner.
 
 CRITICAL SECURITY RULES:
@@ -342,7 +344,9 @@ export async function runRestokaAgent(
     });
 
     for (const call of reply.tool_calls) {
-      const name = call.function.name;
+      // The name becomes the logged action, and agent_run rows count toward the daily
+      // limit, so a name the model made up is never used.
+      const name = toolNames.has(call.function.name) ? call.function.name : "unknown_tool";
       let args: Record<string, unknown> = {};
       try {
         args = JSON.parse(call.function.arguments || "{}");

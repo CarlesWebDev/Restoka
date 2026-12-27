@@ -4,7 +4,7 @@ import { GET as logsRoute } from "@/app/api/agent-logs/route";
 import { GET as proposalRoute } from "@/app/api/proposals/[id]/route";
 import { GET as proposalsRoute } from "@/app/api/proposals/route";
 import { POST as createOrderRoute } from "@/app/api/purchase-orders/route";
-import { AGENT_RUNS_PER_CAFE, logTool, startAgentRun, type AgentRun } from "./agent";
+import { AGENT_RUNS_NEW_ACCOUNT, AGENT_RUNS_PER_CAFE, logTool, startAgentRun, type AgentRun } from "./agent";
 import type { Access } from "./api";
 import { addPrice, createSupplier } from "./cafe-data";
 import { pool } from "./db";
@@ -348,6 +348,21 @@ describe.skipIf(!testDatabaseUrl)("proposals and agent functions", () => {
     await propose(await newRun(), "price_increase", [order(a)], cocoa);
     await propose(await newRun(), "price_increase", [order(twin.id)], cocoa);
   }, 30_000);
+
+  test("an account younger than a day gets fewer runs", async () => {
+    const account = await newAccount();
+    await pool.query(
+      `INSERT INTO agent_logs (cafe_id, actor, action)
+       SELECT $1, 'agent', 'agent_run' FROM generate_series(1, $2)`,
+      [account.cafeId, AGENT_RUNS_NEW_ACCOUNT],
+    );
+    await startAgentRun(account, { supplierMessage: message });
+    await pool.query(`UPDATE "user" SET "createdAt" = now() WHERE id = $1`, [account.userId]);
+    await expect(startAgentRun(account, { supplierMessage: message })).rejects.toMatchObject({
+      status: 429,
+      code: "AGENT_LIMIT",
+    });
+  }, 15_000);
 
   test("the usage limit holds", async () => {
     const account = await newAccount();

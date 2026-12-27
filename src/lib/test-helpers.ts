@@ -26,7 +26,11 @@ export async function createTestUser() {
 
   const signUp = await post("/sign-up/email", { name: "Pemilik Uji", email, password });
   if (!signUp.ok) throw new Error(`Sign-up failed with status ${signUp.status}`);
-  await pool.query(`UPDATE "user" SET "emailVerified" = true WHERE email = $1`, [email]);
+  // Two days old, so tests get the normal AI limit and not the one for new accounts.
+  await pool.query(
+    `UPDATE "user" SET "emailVerified" = true, "createdAt" = now() - interval '2 days' WHERE email = $1`,
+    [email],
+  );
   const signIn = await post("/sign-in/email", { email, password });
   if (!signIn.ok) throw new Error(`Sign-in failed with status ${signIn.status}`);
 

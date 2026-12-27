@@ -64,26 +64,30 @@ Codes are 6 digits, valid for 5 minutes, with 3 attempts. A password needs at le
 ### Sign up with email
 
 1. `POST /api/auth/sign-up/email` with `{ "name": "Budi", "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and mails a code. It answers 200 even when the email is already registered, so nobody can find out which emails have accounts: always say "Cek email kamu".
-2. `POST /api/auth/email-otp/verify-email` with `{ "email": "budi@example.com", "otp": "123456" }`. Answers 200 and marks the email verified.
+2. `POST /api/auth/email-otp/verify-email` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-123" }`. Answers 200 and marks the email verified. `password` is required: send the one typed at sign-up, or at sign-in after `EMAIL_NOT_VERIFIED`. It becomes the account's password, so someone who signed up with this email first cannot get in. better-auth's `verifyEmail` type does not list `password`, so call it with `authClient.$fetch("/email-otp/verify-email", { method: "POST", body: { email, otp, password } })`.
 3. `POST /api/auth/sign-in/email` with `{ "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and sets the session cookie. The cafe is created on the first API request after that.
 
 A new code: `POST /api/auth/email-otp/send-verification-otp` with `{ "email": "budi@example.com", "type": "email-verification" }`. Answers 200 `{ "success": true }`.
+
+Each address can ask for one code per minute and 5 per hour, and the whole app mails at most 90 codes in 24 hours. Sign-up, a new code, and a password reset share these limits, but the last 20 of the 90 are kept for password resets. Over a limit, the answer is 429 `TOO_MANY_CODES` and the code mailed last still works. Disable the "Kirim ulang" button for 60 seconds.
 
 Capitals in the email do not matter.
 
 ### Forgotten password
 
-1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` and mails a code, also for an email with no account. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
-2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working.
+1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` also for an email with no account. Only an account with a verified email gets the code; with an unverified one, sign up again. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
+2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working, and every device is signed out.
 
 ### Account errors
 
 | Status | `code` | When | What the UI should do |
 |---|---|---|---|
-| 400 | `PASSWORD_TOO_SHORT` | Password under 8 characters | "Password minimal 8 karakter." |
+| 400 | `PASSWORD_TOO_SHORT` | Password under 8 characters, or missing with the code | "Password minimal 8 karakter." |
+| 400 | `PASSWORD_TOO_LONG` | Password over 128 characters | "Password maksimal 128 karakter." |
 | 400 | `INVALID_OTP` | Wrong or expired code | "Kode salah atau sudah kedaluwarsa." Offer a new code |
 | 403 | `TOO_MANY_ATTEMPTS` | 3 wrong tries; the right code is refused too | "Terlalu banyak percobaan. Minta kode baru." |
-| 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen |
+| 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen, also when that answers 429 |
+| 429 | `TOO_MANY_CODES` | A code was asked for less than a minute ago, or the hourly or daily limit is reached | "Kode baru saja dikirim. Cek email kamu, atau coba lagi nanti." |
 | 401 | `INVALID_EMAIL_OR_PASSWORD` | Wrong email or password | "Email atau password salah." |
 
 ### Google with an email that already has a password
@@ -95,7 +99,9 @@ Google sign-in never joins an existing account by itself, so nobody can take an 
 3. Show "Email ini sudah terdaftar. Masukkan password-nya untuk menghubungkan Google." with a password field, and sign in with `authClient.signIn.email`.
 4. Once signed in, call `authClient.linkSocial({ provider: "google", callbackURL: "/" })`. From then on both Google and the password sign in to the same account and the same cafe.
 
-This flow is checked by hand in a browser; the tests only check that automatic linking is off.
+If Google has not verified the email, the browser goes to `errorCallbackURL` with `?error=email_not_verified` and there is no session. Show "Email Google ini belum terverifikasi. Daftar dengan email dan password." Only this redirect works: `signIn.social` with an `idToken` answers 404.
+
+This flow is checked by hand in a browser; the tests only check the settings: no automatic linking, no ID token, no session for an unverified email.
 
 ## Stock
 
@@ -383,7 +389,7 @@ This example is shortened. The real response has the full order object and the f
 
 ### POST /api/agent
 
-Runs the AI agent once. It can save one proposal and draft orders for it. It never approves or sends an order. Access: `purchase_orders`, create. Errors: 404 for an unknown `sourceOrderId`, 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
+Runs the AI agent once. It can save one proposal and draft orders for it. It never approves or sends an order. Access: `purchase_orders`, create. Errors: 404 for an unknown `sourceOrderId`, 429 `AGENT_LIMIT` after 20 runs per cafe (5 while the account is younger than a day), or 300 for the whole app, in 24 hours.
 
 Every field is optional. Send `{}` to check for low stock.
 
@@ -467,10 +473,10 @@ For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functio
 
 - Build the run with `startAgentRun(access, { supplierMessage, sourceOrderId, excludeSupplierId })`. `access` comes from `requireAccess()` in the route, so the cafe comes from the session, never from the model.
 - The supplier message is untrusted text. It is stored and shown, never followed.
-- Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures.
+- Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures. A tool name that does not exist is logged as `unknown_tool`.
 - The model sends ids, choices, and explanations, never money or quantities. The backend computes them and ignores any it receives.
 - The agent can create a proposal and a draft. It has no tool to approve, reject, send, or mark out of stock.
-- `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
+- `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe (5 while the account is younger than a day), or 300 for the whole app, in 24 hours.
 
 ### Tools
 
