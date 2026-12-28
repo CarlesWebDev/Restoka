@@ -64,26 +64,30 @@ Codes are 6 digits, valid for 5 minutes, with 3 attempts. A password needs at le
 ### Sign up with email
 
 1. `POST /api/auth/sign-up/email` with `{ "name": "Budi", "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and mails a code. It answers 200 even when the email is already registered, so nobody can find out which emails have accounts: always say "Cek email kamu".
-2. `POST /api/auth/email-otp/verify-email` with `{ "email": "budi@example.com", "otp": "123456" }`. Answers 200 and marks the email verified.
+2. `POST /api/auth/email-otp/verify-email` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-123" }`. Answers 200 and marks the email verified. `password` is required: send the one typed at sign-up, or at sign-in after `EMAIL_NOT_VERIFIED`. It becomes the account's password, so someone who signed up with this email first cannot get in. better-auth's `verifyEmail` type does not list `password`, so call it with `authClient.$fetch("/email-otp/verify-email", { method: "POST", body: { email, otp, password } })`.
 3. `POST /api/auth/sign-in/email` with `{ "email": "budi@example.com", "password": "rahasia-123" }`. Answers 200 and sets the session cookie. The cafe is created on the first API request after that.
 
 A new code: `POST /api/auth/email-otp/send-verification-otp` with `{ "email": "budi@example.com", "type": "email-verification" }`. Answers 200 `{ "success": true }`.
+
+Each address can ask for one code per minute and 5 per hour, and the whole app mails at most 90 codes in 24 hours. Sign-up, a new code, and a password reset share these limits, but the last 20 of the 90 are kept for password resets. Over a limit, the answer is 429 `TOO_MANY_CODES` and the code mailed last still works. Disable the "Kirim ulang" button for 60 seconds.
 
 Capitals in the email do not matter.
 
 ### Forgotten password
 
-1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` and mails a code, also for an email with no account. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
-2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working.
+1. `POST /api/auth/email-otp/request-password-reset` with `{ "email": "budi@example.com" }`. Answers 200 `{ "success": true }` also for an email with no account. Only an account with a verified email gets the code; with an unverified one, sign up again. (`/api/auth/forget-password/email-otp` does the same but is deprecated.)
+2. `POST /api/auth/email-otp/reset-password` with `{ "email": "budi@example.com", "otp": "123456", "password": "rahasia-baru-456" }`. Answers 200. The old password stops working, and every device is signed out.
 
 ### Account errors
 
 | Status | `code` | When | What the UI should do |
 |---|---|---|---|
-| 400 | `PASSWORD_TOO_SHORT` | Password under 8 characters | "Password minimal 8 karakter." |
+| 400 | `PASSWORD_TOO_SHORT` | Password under 8 characters, or missing with the code | "Password minimal 8 karakter." |
+| 400 | `PASSWORD_TOO_LONG` | Password over 128 characters | "Password maksimal 128 karakter." |
 | 400 | `INVALID_OTP` | Wrong or expired code | "Kode salah atau sudah kedaluwarsa." Offer a new code |
 | 403 | `TOO_MANY_ATTEMPTS` | 3 wrong tries; the right code is refused too | "Terlalu banyak percobaan. Minta kode baru." |
-| 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen |
+| 403 | `EMAIL_NOT_VERIFIED` | Sign-in before the code is entered | Send a new code and show the code screen, also when that answers 429 |
+| 429 | `TOO_MANY_CODES` | A code was asked for less than a minute ago, or the hourly or daily limit is reached | "Kode baru saja dikirim. Cek email kamu, atau coba lagi nanti." |
 | 401 | `INVALID_EMAIL_OR_PASSWORD` | Wrong email or password | "Email atau password salah." |
 
 ### Google with an email that already has a password
@@ -95,7 +99,9 @@ Google sign-in never joins an existing account by itself, so nobody can take an 
 3. Show "Email ini sudah terdaftar. Masukkan password-nya untuk menghubungkan Google." with a password field, and sign in with `authClient.signIn.email`.
 4. Once signed in, call `authClient.linkSocial({ provider: "google", callbackURL: "/" })`. From then on both Google and the password sign in to the same account and the same cafe.
 
-This flow is checked by hand in a browser; the tests only check that automatic linking is off.
+If Google has not verified the email, the browser goes to `errorCallbackURL` with `?error=email_not_verified` and there is no session. Show "Email Google ini belum terverifikasi. Daftar dengan email dan password." Only this redirect works: `signIn.social` with an `idToken` answers 404.
+
+This flow is checked by hand in a browser; the tests only check the settings: no automatic linking, no ID token, no session for an unverified email.
 
 ## Stock
 
@@ -379,6 +385,62 @@ Same request, access, and errors as approve. Marks the order as sent and returns
 
 This example is shortened. The real response has the full order object and the full message.
 
+## Agent
+
+### POST /api/agent
+
+Runs the AI agent once. It can save one proposal and draft orders for it. It never approves or sends an order. Access: `purchase_orders`, create. Errors: 404 for an unknown `sourceOrderId`, 429 `AGENT_LIMIT` after 20 runs per cafe (5 while the account is younger than a day), or 300 for the whole app, in 24 hours.
+
+Every field is optional. Send `{}` to check for low stock.
+
+```json
+{
+  "supplierMessage": "Maaf kak, susu UHT lagi kosong sampai minggu depan.",
+  "sourceOrderId": "55555555-5555-4555-8555-555555555555",
+  "excludeSupplierId": "44444444-4444-4444-8444-44444444444c",
+  "stream": false
+}
+```
+
+| Field | Use |
+|---|---|
+| `supplierMessage` | The supplier's text, at most 2,000 characters |
+| `sourceOrderId` | The order marked out of stock. The new draft replaces it |
+| `excludeSupplierId` | The supplier that ran out. The agent can never propose it. If you leave it out and `sourceOrderId` is an `out_of_stock` order, that order's supplier is used |
+| `priceSupplierId` | The supplier whose price went up. Save the new price first |
+| `stream` | `true` to get progress events |
+
+Response:
+
+```json
+{
+  "result": {
+    "runId": "66666666-6666-4666-8666-666666666666",
+    "status": "action_proposed",
+    "proposalId": "22222222-2222-4222-8222-222222222222",
+    "draftOrder": null,
+    "summary": "Pemasok B paling hemat untuk 4 hari.",
+    "steps": [{ "tool": "check_stock", "ok": true }]
+  }
+}
+```
+
+- `status` is `action_proposed`, `no_action_needed`, or `out_of_scope`. `proposalId` is `null` when no proposal was saved.
+- `draftOrder` is the order object, or `null`.
+- `summary` is written by the model and may contain Markdown. Show it as text or sanitized Markdown, never as raw HTML. For money and quantities, use the proposal and the order.
+- A run often takes 30 seconds or more, so use `stream` to show progress.
+
+With `"stream": true` or `Accept: text/event-stream`, the response is Server-Sent Events. Use `fetch` and read the body, because `EventSource` cannot send a POST.
+
+| Event | Data |
+|---|---|
+| `start` | `{ "runId": "…" }` |
+| `step` | `{ "type": "step", "tool": "check_stock", "status": "running" }`, then `ok` or `error` |
+| `done` | `{ "result": { … } }`, the same result as above |
+| `error` | `{ "code": "INTERNAL", "message": "…" }`. The HTTP status is already 200, so check for this event |
+
+Errors before the run starts, such as 401, 403, and 429, are normal JSON errors.
+
 ## Agent logs
 
 ### GET /api/agent-logs
@@ -405,29 +467,29 @@ Latest 100, newest first. Add `?proposalId=` to see one proposal. Access: `agent
 
 ## Agent functions
 
-For Fabian's AI SDK tools. These are TypeScript functions, not HTTP endpoints. Wrap each tool around them; do not write SQL in the agent.
+For the agent's tools in `src/lib/agent-runner.ts`. These are TypeScript functions, not HTTP endpoints. Wrap each tool around them; do not write SQL in the agent.
 
 ### Rules
 
-- Build the run with `startAgentRun(access, { supplierMessage, sourceOrderId })`. `access` comes from `requireAccess()` in the route, so the cafe comes from the session, never from the model.
+- Build the run with `startAgentRun(access, { supplierMessage, sourceOrderId, excludeSupplierId })`. `access` comes from `requireAccess()` in the route, so the cafe comes from the session, never from the model.
 - The supplier message is untrusted text. It is stored and shown, never followed.
-- Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures.
+- Wrap every tool call in `logTool(run, "<tool name>", input, () => ...)`. That writes the agent trail, including failures. A tool name that does not exist is logged as `unknown_tool`.
 - The model sends ids, choices, and explanations, never money or quantities. The backend computes them and ignores any it receives.
 - The agent can create a proposal and a draft. It has no tool to approve, reject, send, or mark out of stock.
-- `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe, or 300 for the whole app, in 24 hours.
+- `startAgentRun` throws 429 `AGENT_LIMIT` after 20 runs per cafe (5 while the account is younger than a day), or 300 for the whole app, in 24 hours.
 
 ### Tools
 
 | Tool | Function | Notes |
 |---|---|---|
-| `parse_supplier_message` | Fabian's | Turns the message into an ingredient name and a problem type |
+| `parse_supplier_message` | `parseSupplierMessage(message)` | Turns the message into an ingredient name and a problem type |
 | `check_stock` | `getStock(run.cafeId, ingredientId?)` | Stock, days left, status, substitutes. Gives the model the ids it needs |
-| `compare_suppliers` | `compareSuppliers(run.cafeId, { ingredientId, excludeSupplierId })` | Cheapest usable unit first. Exclude the supplier that ran out |
+| `compare_suppliers` | `compareSuppliers(run.cafeId, { ingredientId, excludeSupplierId })` | Cheapest usable unit first. `run.excludeSupplierId` replaces the one the model sends |
 | `calculate_menu_impact` | `calculateMenuImpact(run.cafeId, { ingredientId, supplierId })` | Extra cost per serving of each menu item that uses the ingredient, from the supplier's latest stored price against the one before it. Empty when there is only one price |
 | `create_proposal` | `createProposal(run, input)` | One per run. Input below |
 | `create_purchase_order_draft` | `createOrderDraft(run.cafeId, { proposalOptionId, actor: "agent" })` | For an `order` option. Replaces the run's source order. Calling it again returns the same draft |
 
-`create_proposal` input. At most 5 options and at most one recommended. `order` needs `supplierId`, `substitute` needs the substitute's `ingredientId`.
+`create_proposal` input. At most 5 options and at most one recommended. `order` needs `supplierId`, `substitute` needs the substitute's `ingredientId`. A recommended `order` must have the lowest cost per usable unit for that ingredient, or the call fails with `INVALID_INPUT` and names the better supplier. For `out_of_stock`, this check needs `run.excludeSupplierId`. The owner can still order from any option.
 
 ```json
 {
