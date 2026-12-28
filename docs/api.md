@@ -4,7 +4,7 @@ Contract between the backend, the UI, and the agent. Every endpoint below is bui
 
 ## Basics
 
-- Every endpoint needs a session cookie from better-auth (Google, or email and password). The first request creates the user's cafe, empty and named "Kafe Saya".
+- Every endpoint needs a session cookie from better-auth (Google, or email and password). The first request creates the user's cafe, empty and named "Usaha Saya".
 - Send and receive JSON. Field names are camelCase.
 - Quantities are integers in the ingredient's unit (`ml`, `gram`, or `pcs`). Money is whole rupiah. `dailyUsage`, `daysLeft`, and `costPerUnit` can have decimals.
 - Times are ISO 8601 in UTC. Show them in the user's time zone.
@@ -26,6 +26,7 @@ Every error has this shape. `message` is Indonesian and safe to show to the user
 | 404 | `NOT_FOUND` | It does not exist, or belongs to another cafe | Show a not-found state |
 | 409 | `ORDER_CHANGED` | The `version` sent is not the latest | Load the order again and ask the owner to check it |
 | 409 | `ORDER_STATUS_INVALID` | The order's status does not allow this action | Load the order again |
+| 409 | `NOT_EMPTY` | Sample data was asked for, but the business already has data | Show the message |
 | 409 | `NAME_TAKEN` | The cafe already has an ingredient, supplier, or menu item with this name | Show the message next to the name field |
 | 429 | `AGENT_LIMIT` | The AI usage limit is reached | Show the message |
 | 500 | `INTERNAL` | Server error | Offer to try again |
@@ -165,7 +166,7 @@ The owner enters their own data here.
 
 ### GET /api/cafe, PATCH /api/cafe
 
-`{ "cafe": { "id": "…", "name": "Kafe Saya" } }`. PATCH takes `{ "name": "Kopi Pagi" }`. Access: `ingredients`, view or update.
+`{ "cafe": { "id": "…", "name": "Usaha Saya" } }`. PATCH takes `{ "name": "Kopi Pagi" }`. Access: `ingredients`, view or update.
 
 ### GET /api/suppliers, POST /api/suppliers, PATCH /api/suppliers/[id]
 
@@ -227,6 +228,16 @@ PUT saves one day. Saving the same `date` again replaces the whole day, so send 
 ```
 
 The response repeats the request. GET returns the last 14 days, newest first: `{ "sales": [{ "date": "2026-12-28", "menuItemId": "…", "servings": 40 }] }`.
+
+## Sample data
+
+### POST /api/sample-data
+
+Fills an empty business with the story in [briefing.md](briefing.md): 3 ingredients, 3 suppliers with prices, 2 menu items, 14 days of sales, and an order for Susu UHT already sent to Pemasok C. No request body. Access: `ingredients` create and `purchase_orders` approve.
+
+Response 201: `{ "sentOrderId": "…" }`, the order the owner can mark as out of stock.
+
+Error: 409 `NOT_EMPTY` when the business already has an ingredient, supplier, or menu item. Nothing is changed then, so offer the button only while the stock list is empty.
 
 ## Proposals
 

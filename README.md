@@ -1,6 +1,6 @@
 # Restoka
 
-Aplikasi manajemen stok bahan dan pengadaan kafe berbasis Next.js, PostgreSQL (Neon), dan AI Agent (DeepSeek). Restoka menghitung kebutuhan stok harian, membandingkan pemasok berdasarkan biaya per unit yang benar-benar terpakai (termasuk risiko bahan basi dan ongkir), lalu menyiapkan usulan dan draf pesanan pembelian untuk disetujui pemilik kafe.
+Aplikasi manajemen stok bahan dan pengadaan untuk semua jenis usaha berbasis Next.js, PostgreSQL (Neon), dan AI Agent (DeepSeek). Restoka menghitung kebutuhan stok harian, membandingkan pemasok berdasarkan biaya per unit yang benar-benar terpakai (termasuk risiko bahan basi dan ongkir), lalu menyiapkan usulan dan draf pesanan pembelian untuk disetujui pemilik usaha.
 
 ## Dokumentasi
 

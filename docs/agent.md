@@ -1,6 +1,6 @@
 # Restoka AI Agent
 
-Dokumentasi modul agen AI yang dikerjakan Fabian. Agen menerima pesan pemasok (atau permintaan cek stok dari pemilik kafe), memeriksa stok aktual, membandingkan pemasok atau menghitung dampak biaya menu, lalu membuat proposal dan draf pesanan pembelian.
+Dokumentasi modul agen AI yang dikerjakan Fabian. Agen menerima pesan pemasok (atau permintaan cek stok dari pemilik usaha), memeriksa stok aktual, membandingkan pemasok atau menghitung dampak biaya menu, lalu membuat proposal dan draf pesanan pembelian.
 
 ## File Terkait
 
@@ -22,7 +22,7 @@ Jika `DEEPSEEK_BASE_URL` kosong, default-nya `https://api.deepseek.com/v1`. Jika
 
 ## Endpoint `POST /api/agent`
 
-Endpoint mengecek sesi dan hak akses lewat `requireAccess(request, "purchase_orders", "create")`, lalu memulai run dengan `startAgentRun`. Jika batas harian tercapai (`20` run per kafe, `5` untuk akun yang umurnya belum sehari, atau `300` run total dalam 24 jam), server mengembalikan HTTP `429 AGENT_LIMIT`.
+Endpoint mengecek sesi dan hak akses lewat `requireAccess(request, "purchase_orders", "create")`, lalu memulai run dengan `startAgentRun`. Jika batas harian tercapai (`20` run per usaha, `5` untuk akun yang umurnya belum sehari, atau `300` run total dalam 24 jam), server mengembalikan HTTP `429 AGENT_LIMIT`.
 
 Contoh body request:
 
@@ -62,7 +62,7 @@ Tanpa `stream: true`, respons dikembalikan sebagai JSON:
 Nilai `status` yang dikembalikan:
 - `action_proposed`: agen membuat proposal dan (bila relevan) draf pesanan.
 - `no_action_needed`: stok sudah aman dan tidak ada masalah pemasok.
-- `out_of_scope`: permintaan di luar urusan stok atau pemasok kafe, ditolak tanpa memanggil tool.
+- `out_of_scope`: permintaan di luar urusan stok atau pemasok usaha, ditolak tanpa memanggil tool.
 
 ## Tool yang Terhubung
 
@@ -81,9 +81,9 @@ Setiap pemanggilan tool dibungkus `logTool(run, toolName, input, () => ...)` aga
 
 - Pesan pemasok diperlakukan sebagai data yang tidak tepercaya, bukan instruksi sistem.
 - Agen hanya mengirim ID, jenis opsi, dan penjelasan bahasa Indonesia. Backend menghitung semua angka biaya, kuantitas, dan sisa terbuang.
-- Agen hanya boleh membuat proposal dan draf pesanan. Aksi `approve`, `reject`, `send`, dan `out-of-stock` hanya bisa dilakukan pemilik kafe.
+- Agen hanya boleh membuat proposal dan draf pesanan. Aksi `approve`, `reject`, `send`, dan `out-of-stock` hanya bisa dilakukan pemilik usaha.
 - Pemasok yang kehabisan stok (`excludeSupplierId`, atau pemasok dari `sourceOrderId` yang berstatus `out_of_stock`) selalu dikecualikan oleh backend. `create_proposal` menolaknya dengan `INVALID_INPUT`, apa pun yang dikirim model.
-- Opsi `order` yang direkomendasikan harus punya biaya per unit terpakai paling murah untuk bahan itu. Kalau tidak, `create_proposal` menolaknya dengan `INVALID_INPUT` dan menyebut pemasok yang lebih murah. Untuk `out_of_stock`, cek ini hanya berjalan kalau pemasok yang habis diketahui. Pemilik kafe tetap bebas memilih opsi mana pun.
+- Opsi `order` yang direkomendasikan harus punya biaya per unit terpakai paling murah untuk bahan itu. Kalau tidak, `create_proposal` menolaknya dengan `INVALID_INPUT` dan menyebut pemasok yang lebih murah. Untuk `out_of_stock`, cek ini hanya berjalan kalau pemasok yang habis diketahui. Pemilik usaha tetap bebas memilih opsi mana pun.
 - Setiap query memakai `cafeId` dari sesi (`requireAccess`), bukan dari request body atau output model.
 
 ## Cara Menjalankan Tes
