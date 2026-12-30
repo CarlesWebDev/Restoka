@@ -4,7 +4,7 @@ Dokumen ini menjelaskan struktur folder, alur data, skema basis data, keamanan, 
 
 ## Ringkasan Proyek
 
-**Restoka** adalah aplikasi web manajemen stok bahan dan pengadaan kafe berbasis **Next.js (App Router)**, **PostgreSQL (Neon)**, dan **AI Agent (DeepSeek melalui `@ai-sdk/deepseek`)**. Ketika stok bahan menipis, pemasok kehabisan stok, atau harga naik, agen AI menganalisis opsi berdasarkan data yang dihitung backend (bukan angka dari LLM), lalu membuat usulan (`proposal`) dan draf pesanan pembelian (`purchase_order`) yang tetap harus disetujui dan dikirim oleh pemilik kafe.
+**Restoka** adalah aplikasi web manajemen stok bahan dan pengadaan untuk semua jenis usaha berbasis **Next.js (App Router)**, **PostgreSQL (Neon)**, dan **AI Agent (DeepSeek melalui `@ai-sdk/deepseek`)**. Ketika stok bahan menipis, pemasok kehabisan stok, atau harga naik, agen AI menganalisis opsi berdasarkan data yang dihitung backend (bukan angka dari LLM), lalu membuat usulan (`proposal`) dan draf pesanan pembelian (`purchase_order`) yang tetap harus disetujui dan dikirim oleh pemilik usaha.
 
 ## Stack Teknologi
 
@@ -25,14 +25,20 @@ restoka/
 │   ├── schema.sql          # Skema 20 tabel (7 master, 13 data), indeks, dan trigger
 │   └── schema.test.sql     # Tes aturan database
 ├── docs/
+│   ├── agent.md            # Agen AI: konfigurasi, tool, hasil uji
 │   ├── api.md              # Kontrak REST API dan fungsi tool untuk agen AI
 │   ├── architecture.md     # Dokumen arsitektur ini
 │   ├── briefing.md         # Panduan uji alur lengkap untuk juri
-│   └── email-setup.md      # Panduan setup Resend untuk OTP email
+│   ├── design.md           # Design system v3, istilah, daftar layar
+│   ├── development.md      # Menyiapkan, menguji, dan merilis
+│   ├── email-setup.md      # Panduan setup Resend untuk OTP email
+│   ├── frontend-integration.md # Menyambungkan frontend ke API
+│   └── roadmap.md          # Sisa pekerjaan dan keputusan
 ├── public/                 # Aset statis SVG
 ├── src/
 │   ├── app/
 │   │   ├── api/            # Route handlers REST API
+│   │   │   ├── agent/
 │   │   │   ├── agent-logs/
 │   │   │   ├── auth/[...all]/
 │   │   │   ├── cafe/
@@ -43,6 +49,7 @@ restoka/
 │   │   │   ├── purchase-orders/
 │   │   │   │   └── [id]/{approve,out-of-stock,reject,send}/
 │   │   │   ├── sales/
+│   │   │   ├── sample-data/
 │   │   │   └── suppliers/
 │   │   │       └── [id]/prices/
 │   │   ├── globals.css
@@ -55,12 +62,15 @@ restoka/
 │   │   └── use-mobile.ts
 │   └── lib/                # Logika bisnis, database, auth, dan helper + unit/integration test
 │       ├── agent.ts        # Pembatasan kuota AI run & audit log tool call
+│       ├── agent-runner.ts # Menjalankan model dan tool-nya
 │       ├── api-error.ts    # Error class ApiError & helper cek duplikasi nama
 │       ├── api.ts          # requireAccess (auth + RBAC), handle, parseId, readJson
 │       ├── auth.ts         # Konfigurasi better-auth & emailOTP
-│       ├── cafe-data.ts    # CRUD kafe, bahan, pemasok, harga, menu, resep, penjualan
-│       ├── cafes.ts        # ensureCafe (pembuatan kafe otomatis saat akses pertama)
+│       ├── cafe-data.ts    # CRUD usaha, bahan, pemasok, harga, menu, resep, penjualan
+│       ├── cafes.ts        # ensureCafe (pembuatan usaha otomatis saat akses pertama)
+│       ├── sample-data.ts  # Data contoh untuk usaha yang masih kosong
 │       ├── calculations.ts # Rumus murni stok, hari cukup, biaya, sisa terbuang, dampak menu
+│       ├── code-limit.ts   # Batas kode OTP per alamat dan per hari
 │       ├── db.ts           # Pool PostgreSQL & withTransaction
 │       ├── mail.ts         # Pengiriman email via Resend API
 │       ├── orders.ts       # Siklus hidup purchase order, optimistic locking, tautan WhatsApp
@@ -91,13 +101,13 @@ Basis data terdiri dari **20 tabel** (dijalankan setelah migrasi `better-auth` k
 
 ### Tabel Data (13 tabel)
 
-- `cafes` — Satu kafe per pengguna (`user_id` unik), dibuat otomatis dengan nama `"Kafe Saya"` pada request pertama.
+- `cafes` — Satu usaha per pengguna (`user_id` unik), dibuat otomatis dengan nama `"Usaha Saya"` pada request pertama.
 - `ingredients` & `ingredient_substitutes` — Stok bahan, `lead_time_days`, `shelf_life_days`, dan rasio bahan pengganti.
 - `suppliers` & `supplier_prices` — Nomor WhatsApp (format `62...`), ongkir, dan **riwayat harga** (bersifat *append-only*).
-- `menu_items`, `recipe_items`, `daily_sales` — Menu kafe, resep per sajian, dan penjualan harian.
+- `menu_items`, `recipe_items`, `daily_sales` — Produk yang dijual, isi per produk, dan penjualan harian.
 - `proposals` & `proposal_options` — Usulan agen dan snapshot angka perhitungan backend (`order_qty`, `expected_waste_qty`, `total_cost`).
 - `purchase_orders` & `purchase_order_items` — Pesanan pembelian dengan `version` dan snapshot harga saat dibuat.
-- `agent_logs` — Jejak audit seluruh aktivitas agen AI maupun pemilik kafe.
+- `agent_logs` — Jejak audit seluruh aktivitas agen AI maupun pemilik usaha.
 
 ### Trigger & Aturan Integritas Database
 
@@ -127,8 +137,8 @@ Basis data terdiri dari **20 tabel** (dijalankan setelah migrasi `better-auth` k
 - **Isolasi tenant**: Semua query menggunakan `cafeId` dari sesi (`requireAccess`), tidak pernah dari request body atau output LLM.
 - **Teks pemasok tidak dipercaya**: `supplier_message` disimpan dan ditampilkan sebagai teks biasa, bukan instruksi sistem.
 - **LLM tidak menghitung angka**: Model hanya mengirim ID, tipe opsi, dan penjelasan; backend menghitung kuantitas, sisa terbuang, dan biaya.
-- **Approval manusia**: Agen AI hanya bisa membuat `proposal` dan draf `purchase_order`; aksi `approve`, `reject`, `send`, dan `out_of_stock` hanya dapat dilakukan oleh pemilik kafe.
+- **Approval manusia**: Agen AI hanya bisa membuat `proposal` dan draf `purchase_order`; aksi `approve`, `reject`, `send`, dan `out_of_stock` hanya dapat dilakukan oleh pemilik usaha.
 - **Optimistic locking**: Aksi pada pesanan pembelian wajib mengirim `version`; konflik menghasilkan HTTP `409 ORDER_CHANGED`.
-- **Batas pemakaian AI (`startAgentRun`)**: Dibatasi `20` run per kafe dan `300` run total per 24 jam (HTTP `429 AGENT_LIMIT`), dilindungi `pg_advisory_xact_lock`.
+- **Batas pemakaian AI (`startAgentRun`)**: Dibatasi `20` run per usaha (`5` untuk akun yang belum berumur sehari) dan `300` run total per 24 jam (HTTP `429 AGENT_LIMIT`), dilindungi `pg_advisory_xact_lock`.
 - **Audit trail**: Setiap panggilan tool agen dibungkus `logTool` dan dicatat ke `agent_logs`.
-- **Pengiriman WhatsApp**: Endpoint `POST /api/purchase-orders/[id]/send` hanya mengembalikan tautan `https://wa.me/...`; pemilik kafe yang menekan tombol kirim di WhatsApp.
+- **Pengiriman WhatsApp**: Endpoint `POST /api/purchase-orders/[id]/send` hanya mengembalikan tautan `https://wa.me/...`; pemilik usaha yang menekan tombol kirim di WhatsApp.

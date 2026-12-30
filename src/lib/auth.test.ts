@@ -276,7 +276,7 @@ describe.skipIf(!testDatabaseUrl)("email and password accounts", () => {
       expect(response.status).toBe(200);
       expect((await response.json()).ingredients).toEqual([]);
       const { rows } = await pool.query("SELECT name FROM cafes WHERE user_id = $1", [user.userId]);
-      expect(rows).toEqual([{ name: "Kafe Saya" }]);
+      expect(rows).toEqual([{ name: "Usaha Saya" }]);
     } finally {
       await user.cleanup();
     }

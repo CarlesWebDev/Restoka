@@ -217,7 +217,7 @@ describe.skipIf(!testDatabaseUrl)("purchase orders", () => {
     const link = new URL(result.body.whatsappUrl);
     expect(`${link.origin}${link.pathname}`).toBe("https://wa.me/6200000000002");
     const text = link.searchParams.get("text")!;
-    expect(text).toContain("Halo Pemasok B, kami dari Kafe Saya");
+    expect(text).toContain("Halo Pemasok B, kami dari Usaha Saya");
     expect(text).toContain("Susu UHT 36 x 1.000 ml");
     expect(text).toContain("Total Rp717.000, termasuk ongkir Rp15.000.");
   });

@@ -93,7 +93,7 @@ describe.skipIf(!testDatabaseUrl)("cafe data input", () => {
   }
 
   test("an empty cafe becomes usable", async () => {
-    expect((await call(owner, getCafe as Route, "GET")).json.cafe).toMatchObject({ name: "Kafe Saya" });
+    expect((await call(owner, getCafe as Route, "GET")).json.cafe).toMatchObject({ name: "Usaha Saya" });
     expect((await call(owner, getIngredients as Route, "GET")).json.ingredients).toEqual([]);
     const renamed = await call(owner, patchCafe as Route, "PATCH", { name: "Kopi Pagi" });
     expect(renamed.json.cafe).toMatchObject({ name: "Kopi Pagi" });

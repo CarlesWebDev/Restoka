@@ -60,16 +60,16 @@ describe.skipIf(!testDatabaseUrl)("cafes", () => {
     return { ...created, id: created.userId };
   }
 
-  test("two first requests create one empty cafe", async () => {
+  test("many first requests at once create one empty cafe", async () => {
     const owner = await user();
-    const [first, second] = await Promise.all([ensureCafe(owner), ensureCafe(owner)]);
-    expect(first).toBe(second);
+    const ids = await Promise.all(Array.from({ length: 8 }, () => ensureCafe(owner)));
+    expect(new Set(ids).size).toBe(1);
     const { rows } = await pool.query(
       `SELECT c.name, (SELECT count(*)::int FROM ingredients WHERE cafe_id = c.id) AS ingredients
        FROM cafes c WHERE c.user_id = $1`,
       [owner.id],
     );
-    expect(rows).toEqual([{ name: "Kafe Saya", ingredients: 0 }]);
+    expect(rows).toEqual([{ name: "Usaha Saya", ingredients: 0 }]);
   });
 
   test("no session gives 401", async () => {
