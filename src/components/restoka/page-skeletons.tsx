@@ -217,3 +217,106 @@ export function AuthPageSkeleton() {
     </div>
   );
 }
+
+export function DashboardPageSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Memuat dashboard"
+      className="space-y-5"
+    >
+      {/* Header card */}
+      <div className="rounded-2xl border border-[#DCE4E3] bg-white px-6 py-5">
+        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div className="space-y-2">
+            <Skeleton className={`h-6 w-44 rounded-md ${BAR}`} />
+            <Skeleton className={`h-4 w-72 max-w-full rounded-md ${BAR}`} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Skeleton className={`h-9 w-36 rounded-full ${BAR}`} />
+            <Skeleton className={`h-9 w-28 rounded-full ${BAR}`} />
+          </div>
+        </div>
+      </div>
+
+      {/* 4 KPI stat cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {[0, 1, 2, 3].map((card) => (
+          <div
+            key={card}
+            className="rounded-2xl border border-[#DCE4E3] bg-white p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <Skeleton className={`h-3.5 w-24 rounded-md ${BAR}`} />
+              <Skeleton className={`size-8 rounded-full ${BAR}`} />
+            </div>
+            <Skeleton className={`h-7 w-28 rounded-md ${BAR}`} />
+            <Skeleton className={`h-3.5 w-36 rounded-md ${BAR}`} />
+          </div>
+        ))}
+      </div>
+
+      {/* 8:4 chart / list row */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-8 rounded-2xl border border-[#DCE4E3] bg-white p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <Skeleton className={`h-5 w-44 rounded-md ${BAR}`} />
+              <Skeleton className={`h-3.5 w-60 max-w-full rounded-md ${BAR}`} />
+            </div>
+            <Skeleton className={`h-7 w-24 rounded-full ${BAR}`} />
+          </div>
+          <Skeleton className={`h-56 w-full rounded-xl ${BAR}`} />
+        </div>
+
+        <div className="lg:col-span-4 rounded-2xl border border-[#DCE4E3] bg-white p-6 space-y-4">
+          <Skeleton className={`h-5 w-36 rounded-md ${BAR}`} />
+          <div className="space-y-3">
+            {[0, 1, 2, 3].map((row) => (
+              <div
+                key={row}
+                className="flex items-center justify-between gap-3 py-1"
+              >
+                <div className="space-y-1.5 flex-1">
+                  <Skeleton className={`h-4 w-32 rounded-md ${BAR}`} />
+                  <Skeleton className={`h-3 w-24 rounded-md ${BAR}`} />
+                </div>
+                <Skeleton className={`h-6 w-16 rounded-md ${BAR}`} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 6:6 bottom row */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {[0, 1].map((panel) => (
+          <div
+            key={panel}
+            className="lg:col-span-6 rounded-2xl border border-[#DCE4E3] bg-white p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <Skeleton className={`h-5 w-40 rounded-md ${BAR}`} />
+              <Skeleton className={`h-4 w-20 rounded-md ${BAR}`} />
+            </div>
+            <div className="divide-y divide-[#DCE4E3]">
+              {[0, 1, 2].map((item) => (
+                <div
+                  key={item}
+                  className="flex items-center justify-between gap-3 py-3"
+                >
+                  <div className="space-y-1.5 flex-1">
+                    <Skeleton className={`h-4 w-44 max-w-full rounded-md ${BAR}`} />
+                    <Skeleton className={`h-3 w-28 rounded-md ${BAR}`} />
+                  </div>
+                  <Skeleton className={`h-6 w-20 rounded-md ${BAR}`} />
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

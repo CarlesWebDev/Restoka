@@ -7,13 +7,14 @@ import { useSearchParams } from "next/navigation";
 import { cn } from "cn";
 import { toast } from "sonner";
 import {
-  useRestokaStore,
+  api,
+  ApiClientError,
   formatNumber,
-  getIngredientDaysLeft,
-  getIngredientStatus,
-  type DatasetPreset,
-  type Ingredient,
-} from "@/lib/mock-store";
+  notifyShellRefresh,
+  seedBriefingCafeData,
+  type ApiIngredient,
+  type ApiUom,
+} from "@/lib/api-client";
 import { Input } from "@/components/ui/input";
 import { TablePageSkeleton } from "@/components/restoka/page-skeletons";
 import {
@@ -24,24 +25,35 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+type PresetOption = "cafe" | "grocery";
+
 function formatUnit(unit: string): string {
   const cleaned = unit.trim();
   if (cleaned.toLowerCase() === "pcs") return "buah";
   return cleaned;
 }
 
-function getBadgeMeta(ingredient: Ingredient): {
+function parseApiUom(input: string): ApiUom | null {
+  const normalized = input.trim().toLowerCase();
+  if (normalized === "ml") return "ml";
+  if (normalized === "gram" || normalized === "gr" || normalized === "g") {
+    return "gram";
+  }
+  if (normalized === "buah" || normalized === "pcs") return "pcs";
+  return null;
+}
+
+function getBadgeMeta(ingredient: ApiIngredient): {
   label: string;
   tone: "critical" | "warning" | "safe" | "neutral";
 } {
-  const daysLeft = getIngredientDaysLeft(ingredient);
-  if (daysLeft === null) {
+  if (ingredient.status === null || ingredient.daysLeft === null) {
     return { label: "Belum terjual", tone: "neutral" };
   }
-  if (daysLeft <= Math.max(2, ingredient.leadTimeDays)) {
+  if (ingredient.status === "critical") {
     return { label: "Kritis", tone: "critical" };
   }
-  if (getIngredientStatus(ingredient) === "critical") {
+  if (ingredient.status === "low") {
     return { label: "Menipis", tone: "warning" };
   }
   return { label: "Aman", tone: "safe" };
@@ -49,11 +61,11 @@ function getBadgeMeta(ingredient: Ingredient): {
 
 function StokContent() {
   const searchParams = useSearchParams();
-  const ingredients = useRestokaStore((s) => s.ingredients);
-  const datasetPreset = useRestokaStore((s) => s.datasetPreset);
-  const addIngredient = useRestokaStore((s) => s.addIngredient);
-  const updateIngredient = useRestokaStore((s) => s.updateIngredient);
-  const applyPreset = useRestokaStore((s) => s.applyPreset);
+
+  const [ingredients, setIngredients] = React.useState<ApiIngredient[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [reloadTick, setReloadTick] = React.useState(0);
 
   const [presetBanner, setPresetBanner] = React.useState<string | null>(null);
 
@@ -69,9 +81,12 @@ function StokContent() {
   const [addNoShelfLife, setAddNoShelfLife] = React.useState(false);
   const [addSoldDirectly, setAddSoldDirectly] = React.useState(false);
   const [addError, setAddError] = React.useState<string | null>(null);
+  const [addSubmitting, setAddSubmitting] = React.useState(false);
 
   // Edit modal state (06i)
-  const [editingItem, setEditingItem] = React.useState<Ingredient | null>(null);
+  const [editingItem, setEditingItem] = React.useState<ApiIngredient | null>(
+    null
+  );
   const [editName, setEditName] = React.useState("");
   const [editStock, setEditStock] = React.useState("");
   const [editLeadTime, setEditLeadTime] = React.useState("1");
@@ -79,22 +94,46 @@ function StokContent() {
   const [editNoShelfLife, setEditNoShelfLife] = React.useState(false);
   const [editSoldDirectly, setEditSoldDirectly] = React.useState(false);
   const [editError, setEditError] = React.useState<string | null>(null);
+  const [editSubmitting, setEditSubmitting] = React.useState(false);
 
   // Preset modal state (06j)
   const [presetOpen, setPresetOpen] = React.useState(false);
   const [isSwitchingPreset, setIsSwitchingPreset] = React.useState(false);
-  const [selectedPreset, setSelectedPreset] = React.useState<
-    Exclude<DatasetPreset, "empty">
-  >(datasetPreset === "grocery" ? "grocery" : "cafe");
-  const presetTimerRef = React.useRef<number | null>(null);
+  const [selectedPreset, setSelectedPreset] =
+    React.useState<PresetOption>("cafe");
 
   React.useEffect(() => {
+    let cancelled = false;
+    api
+      .getIngredients()
+      .then((data) => {
+        if (!cancelled) {
+          setIngredients(data);
+          setLoadError(null);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : "Gagal memuat data stok. Silakan coba lagi."
+          );
+          setLoading(false);
+        }
+      });
+
     return () => {
-      if (presetTimerRef.current !== null) {
-        window.clearTimeout(presetTimerRef.current);
-      }
+      cancelled = true;
     };
-  }, []);
+  }, [reloadTick]);
+
+  function handleRetry() {
+    setLoading(true);
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }
 
   function resetAddForm() {
     setAddName("");
@@ -112,42 +151,42 @@ function StokContent() {
     setAddOpen(true);
   }
 
-  function openEditModal(item: Ingredient) {
+  function openEditModal(item: ApiIngredient) {
     setEditingItem(item);
     setEditName(item.name);
-    setEditStock(String(item.currentStock));
+    setEditStock(String(item.stockQty));
     setEditLeadTime(String(item.leadTimeDays));
-    const hasNoShelf = item.shelfLifeDays >= 365;
+    const hasNoShelf = item.shelfLifeDays >= 3650;
     setEditNoShelfLife(hasNoShelf);
     setEditShelfLife(hasNoShelf ? "" : String(item.shelfLifeDays));
-    setEditSoldDirectly(Boolean(item.soldDirectly));
+    setEditSoldDirectly(false);
     setEditError(null);
   }
 
   function openPresetModal() {
-    setSelectedPreset(datasetPreset === "grocery" ? "grocery" : "cafe");
+    setSelectedPreset("cafe");
     setPresetOpen(true);
   }
 
-  function handleAddSubmit(e: React.FormEvent) {
+  async function handleAddSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (addSubmitting) return;
+
     const cleanedName = addName.trim();
     if (!cleanedName) {
       setAddError("Nama barang wajib diisi.");
       return;
     }
-    const isDuplicate = ingredients.some(
-      (ing) => ing.name.trim().toLowerCase() === cleanedName.toLowerCase()
-    );
-    if (isDuplicate) {
-      setAddError("Nama barang sudah dipakai");
+
+    const parsedUom = parseApiUom(addUnit || "buah");
+    if (!parsedUom) {
+      setAddError("Satuan harus ml, gram, atau buah.");
       return;
     }
 
-    const cleanedUnit = addUnit.trim() || "buah";
     const stockNum = Number(addStock);
     const leadNum = Number(addLeadTime);
-    const shelfNum = addNoShelfLife ? 365 : Number(addShelfLife);
+    const shelfNum = addNoShelfLife ? 3650 : Number(addShelfLife);
 
     if (addStock.trim() === "" || Number.isNaN(stockNum) || stockNum < 0) {
       setAddError("Stok sekarang harus berupa angka 0 atau lebih.");
@@ -162,44 +201,55 @@ function StokContent() {
       return;
     }
 
-    addIngredient({
-      name: cleanedName,
-      unit: cleanedUnit,
-      currentStock: stockNum,
-      dailyUsage: 0,
-      leadTimeDays: leadNum,
-      shelfLifeDays: shelfNum,
-      soldDirectly: addSoldDirectly,
-    });
+    setAddSubmitting(true);
+    setAddError(null);
 
-    setAddOpen(false);
-    toast.success(`Barang "${cleanedName}" ditambahkan ke stok.`);
+    try {
+      await api.createIngredient({
+        name: cleanedName,
+        uom: parsedUom,
+        stockQty: stockNum,
+        leadTimeDays: Math.round(leadNum),
+        shelfLifeDays: Math.round(shelfNum),
+      });
+      const fresh = await api.getIngredients();
+      setIngredients(fresh);
+      notifyShellRefresh();
+      setAddOpen(false);
+      toast.success(`Barang "${cleanedName}" ditambahkan ke stok.`);
+    } catch (err: unknown) {
+      if (
+        err instanceof ApiClientError &&
+        (err.status === 409 || err.code === "NAME_TAKEN")
+      ) {
+        setAddError("Nama barang sudah dipakai");
+      } else {
+        setAddError(
+          err instanceof Error
+            ? err.message
+            : "Gagal menambahkan barang. Silakan coba lagi."
+        );
+      }
+    } finally {
+      setAddSubmitting(false);
+    }
   }
 
-  function handleEditSubmit(e: React.FormEvent) {
+  async function handleEditSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingItem) return;
+    if (!editingItem || editSubmitting) return;
 
     const cleanedName = editName.trim();
     if (!cleanedName) {
       setEditError("Nama barang wajib diisi.");
       return;
     }
-    const isDuplicate = ingredients.some(
-      (ing) =>
-        ing.id !== editingItem.id &&
-        ing.name.trim().toLowerCase() === cleanedName.toLowerCase()
-    );
-    if (isDuplicate) {
-      setEditError("Nama barang sudah dipakai");
-      return;
-    }
 
     const stockNum = Number(editStock);
     const leadNum = Number(editLeadTime);
-    const shelfNum = editNoShelfLife ? 365 : Number(editShelfLife);
+    const shelfNum = editNoShelfLife ? 3650 : Number(editShelfLife);
 
-    if (Number.isNaN(stockNum) || stockNum < 0) {
+    if (editStock.trim() === "" || Number.isNaN(stockNum) || stockNum < 0) {
       setEditError("Stok sekarang harus berupa angka 0 atau lebih.");
       return;
     }
@@ -212,38 +262,88 @@ function StokContent() {
       return;
     }
 
-    updateIngredient(editingItem.id, {
-      name: cleanedName,
-      currentStock: stockNum,
-      leadTimeDays: leadNum,
-      shelfLifeDays: shelfNum,
-      soldDirectly: editSoldDirectly,
-    });
+    const roundedLead = Math.round(leadNum);
+    const roundedShelf = Math.round(shelfNum);
+    const changedFields: Partial<{
+      name: string;
+      stockQty: number;
+      leadTimeDays: number;
+      shelfLifeDays: number;
+    }> = {};
 
-    setEditingItem(null);
-    toast.success(`Perubahan pada "${cleanedName}" tersimpan.`);
+    if (cleanedName !== editingItem.name) {
+      changedFields.name = cleanedName;
+    }
+    if (stockNum !== editingItem.stockQty) {
+      changedFields.stockQty = stockNum;
+    }
+    if (roundedLead !== editingItem.leadTimeDays) {
+      changedFields.leadTimeDays = roundedLead;
+    }
+    if (roundedShelf !== editingItem.shelfLifeDays) {
+      changedFields.shelfLifeDays = roundedShelf;
+    }
+
+    if (Object.keys(changedFields).length === 0) {
+      setEditingItem(null);
+      return;
+    }
+
+    setEditSubmitting(true);
+    setEditError(null);
+
+    try {
+      await api.updateIngredient(editingItem.id, changedFields);
+      const fresh = await api.getIngredients();
+      setIngredients(fresh);
+      notifyShellRefresh();
+      setEditingItem(null);
+      toast.success(`Perubahan pada "${cleanedName}" tersimpan.`);
+    } catch (err: unknown) {
+      if (
+        err instanceof ApiClientError &&
+        (err.status === 409 || err.code === "NAME_TAKEN")
+      ) {
+        setEditError("Nama barang sudah dipakai");
+      } else {
+        setEditError(
+          err instanceof Error
+            ? err.message
+            : "Gagal menyimpan perubahan. Silakan coba lagi."
+        );
+      }
+    } finally {
+      setEditSubmitting(false);
+    }
   }
 
-  function handleConfirmPreset() {
+  async function handleConfirmPreset() {
     const preset = selectedPreset;
     setPresetOpen(false);
     setIsSwitchingPreset(true);
-    if (presetTimerRef.current !== null) {
-      window.clearTimeout(presetTimerRef.current);
-    }
-    presetTimerRef.current = window.setTimeout(() => {
-      applyPreset(preset);
+    try {
+      await seedBriefingCafeData();
+      const fresh = await api.getIngredients();
+      setIngredients(fresh);
+      setLoadError(null);
+      notifyShellRefresh();
       setPresetBanner(
         "Data contoh sudah terisi: barang, 3 pemasok, produk, dan 3 hari penjualan."
       );
       const label = preset === "cafe" ? "Kedai kopi" : "Toko kelontong";
       toast.success(`Data contoh ${label} berhasil diterapkan.`);
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengisi data contoh. Silakan coba lagi."
+      );
+    } finally {
       setIsSwitchingPreset(false);
-      presetTimerRef.current = null;
-    }, 280);
+    }
   }
 
-  if (isSwitchingPreset) {
+  if (loading || isSwitchingPreset) {
     return <TablePageSkeleton />;
   }
 
@@ -297,14 +397,32 @@ function StokContent() {
 
       {/* Main white rounded card */}
       <section className="rounded-2xl border border-[#DCE4E3] bg-white px-6 py-5">
-        {ingredients.length === 0 ? (
+        {loadError ? (
+          /* 06e Error state */
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <h2 className="text-[16px] font-bold text-[#102A2C]">
+              Gagal memuat data stok
+            </h2>
+            <p className="mt-1 max-w-md text-[13px] text-[#526465]">
+              {loadError}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="mt-5 inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : ingredients.length === 0 ? (
           /* 06b Empty state */
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <h2 className="text-[16px] font-bold text-[#102A2C]">
               Belum ada barang
             </h2>
             <p className="mt-1 max-w-md text-[13px] text-[#526465]">
-              Tambahkan barang pertama Anda, atau isi data contoh untuk melihat cara kerja Restoka.
+              Tambahkan barang pertama Anda, atau isi data contoh untuk melihat
+              cara kerja Restoka.
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <button
@@ -345,11 +463,11 @@ function StokContent() {
               </thead>
               <tbody className="divide-y divide-[#DCE4E3]">
                 {ingredients.map((item) => {
-                  const daysLeft = getIngredientDaysLeft(item);
+                  const daysLeft = item.daysLeft;
                   const badge = getBadgeMeta(item);
                   const isLow =
                     badge.tone === "critical" || badge.tone === "warning";
-                  const displayUnit = formatUnit(item.unit);
+                  const displayUnit = formatUnit(item.uom);
                   const progressPercent =
                     daysLeft === null
                       ? 0
@@ -368,11 +486,11 @@ function StokContent() {
                       </td>
 
                       <td className="px-4 py-3.5 align-middle text-left text-[13px] text-[#102A2C] tabular-nums">
-                        {formatNumber(item.currentStock)} {displayUnit}
+                        {formatNumber(item.stockQty)} {displayUnit}
                       </td>
 
                       <td className="px-4 py-3.5 align-middle text-left text-[13px] tabular-nums">
-                        {daysLeft === null ? (
+                        {item.dailyUsage === null || daysLeft === null ? (
                           <span className="text-[#526465]">Belum ada</span>
                         ) : (
                           <span className="text-[#102A2C]">
@@ -387,7 +505,7 @@ function StokContent() {
                             Belum bisa dihitung
                           </span>
                         ) : (
-                          <div className="flex items-center gap-3 min-w-[140px]">
+                          <div className="flex min-w-[140px] items-center gap-3">
                             <div className="h-1.5 w-24 overflow-hidden rounded-full bg-[#DCE4E3]">
                               <div
                                 className={cn(
@@ -503,7 +621,10 @@ function StokContent() {
                   <Input
                     id="add-barang-satuan"
                     value={addUnit}
-                    onChange={(e) => setAddUnit(e.target.value)}
+                    onChange={(e) => {
+                      setAddUnit(e.target.value);
+                      if (addError) setAddError(null);
+                    }}
                     placeholder="ml"
                     className="h-10 rounded-lg border-[#DCE4E3] bg-white text-[13px]"
                     required
@@ -588,7 +709,7 @@ function StokContent() {
 
               {/* 2 plain checkboxes on white (no gray box) */}
               <div className="space-y-2.5 pt-1">
-                <label className="flex items-center gap-2.5 cursor-pointer text-[13px] text-[#102A2C]">
+                <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[#102A2C]">
                   <input
                     type="checkbox"
                     checked={addNoShelfLife}
@@ -598,7 +719,7 @@ function StokContent() {
                   <span>Tidak punya masa simpan</span>
                 </label>
 
-                <label className="flex items-center gap-2.5 cursor-pointer text-[13px] text-[#102A2C]">
+                <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[#102A2C]">
                   <input
                     type="checkbox"
                     checked={addSoldDirectly}
@@ -614,15 +735,17 @@ function StokContent() {
               <button
                 type="button"
                 onClick={() => setAddOpen(false)}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3]"
+                disabled={addSubmitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+                disabled={addSubmitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] disabled:opacity-50"
               >
-                Simpan barang
+                {addSubmitting ? "Menyimpan..." : "Simpan barang"}
               </button>
             </div>
           </form>
@@ -633,7 +756,7 @@ function StokContent() {
       <Dialog
         open={editingItem !== null}
         onOpenChange={(open) => {
-          if (!open) setEditingItem(null);
+          if (!open && !editSubmitting) setEditingItem(null);
         }}
       >
         <DialogContent
@@ -688,7 +811,7 @@ function StokContent() {
                   </label>
                   <Input
                     id="edit-barang-satuan"
-                    value={editingItem ? formatUnit(editingItem.unit) : ""}
+                    value={editingItem ? formatUnit(editingItem.uom) : ""}
                     disabled
                     readOnly
                     className="h-10 rounded-lg border-[#DCE4E3] bg-[#EEF2F2] text-[13px] text-[#526465]"
@@ -768,7 +891,7 @@ function StokContent() {
               </div>
 
               <div className="space-y-2.5 pt-1">
-                <label className="flex items-center gap-2.5 cursor-pointer text-[13px] text-[#102A2C]">
+                <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[#102A2C]">
                   <input
                     type="checkbox"
                     checked={editNoShelfLife}
@@ -778,7 +901,7 @@ function StokContent() {
                   <span>Tidak punya masa simpan</span>
                 </label>
 
-                <label className="flex items-center gap-2.5 cursor-pointer text-[13px] text-[#102A2C]">
+                <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[#102A2C]">
                   <input
                     type="checkbox"
                     checked={editSoldDirectly}
@@ -794,15 +917,17 @@ function StokContent() {
               <button
                 type="button"
                 onClick={() => setEditingItem(null)}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3]"
+                disabled={editSubmitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+                disabled={editSubmitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] disabled:opacity-50"
               >
-                Simpan perubahan
+                {editSubmitting ? "Menyimpan..." : "Simpan perubahan"}
               </button>
             </div>
           </form>
@@ -824,7 +949,11 @@ function StokContent() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-3 py-1" role="radiogroup" aria-label="Pilih data contoh">
+          <div
+            className="space-y-3 py-1"
+            role="radiogroup"
+            aria-label="Pilih data contoh"
+          >
             <button
               type="button"
               role="radio"
@@ -863,7 +992,8 @@ function StokContent() {
                 3 barang, 3 pemasok
               </p>
               <p className="mt-1 text-xs text-[#526465]">
-                Bahan dipakai sesuai isi produknya. Ada pesanan susu ke Pemasok C.
+                Bahan dipakai sesuai isi produknya. Ada pesanan susu ke Pemasok
+                C.
               </p>
             </button>
 

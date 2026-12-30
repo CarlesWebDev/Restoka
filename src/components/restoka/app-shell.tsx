@@ -2,10 +2,11 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ClipboardList,
   Coffee,
+  LayoutDashboard,
   Menu,
   Package,
   PanelLeftOpen,
@@ -18,7 +19,13 @@ import {
 import { cn } from "cn";
 import { toast } from "sonner";
 import { RestokaLogo } from "@/components/restoka/restoka-logo";
-import { useRestokaStore } from "@/lib/mock-store";
+import { authClient } from "@/lib/auth-client";
+import {
+  api,
+  ApiClientError,
+  RESTOKA_BREADCRUMB_EVENT,
+  RESTOKA_SHELL_REFRESH_EVENT,
+} from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -45,6 +52,7 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/stok", label: "Stok", icon: Package },
   { href: "/penjualan", label: "Penjualan", icon: TrendingUp },
   { href: "/produk", label: "Produk", icon: Coffee },
@@ -69,27 +77,86 @@ export interface AppShellProps {
   breadcrumbOverride?: string;
 }
 
+function getUserInitial(name?: string | null, email?: string | null): string {
+  const source = (name?.trim() || email?.trim() || "P").toUpperCase();
+  return source.charAt(0) || "P";
+}
+
 export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
   const pathname = usePathname();
-  const businessName = useRestokaStore((s) => s.businessName);
-  const setBusinessName = useRestokaStore((s) => s.setBusinessName);
-  const suppliers = useRestokaStore((s) => s.suppliers);
-  const proposals = useRestokaStore((s) => s.proposals);
-  const purchaseOrders = useRestokaStore((s) => s.purchaseOrders);
+  const router = useRouter();
+  const { data: session, isPending: isSessionPending } = authClient.useSession();
 
-  const activeProposalCount = proposals.filter(
-    (p) => p.status === "active"
-  ).length;
+  const [businessName, setBusinessName] = React.useState("Usaha Saya");
+  const [activeProposalCount, setActiveProposalCount] = React.useState(0);
+  const [detailBreadcrumbState, setDetailBreadcrumbState] = React.useState<{
+    pathname: string;
+    label: string | null;
+  } | null>(null);
+  const [shellRefreshTick, setShellRefreshTick] = React.useState(0);
+
+  const detailBreadcrumb =
+    detailBreadcrumbState?.pathname === pathname
+      ? detailBreadcrumbState.label
+      : null;
 
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [quickAddOpen, setQuickAddOpen] = React.useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [renameDialogOpen, setRenameDialogOpen] = React.useState(false);
-  const [draftBusinessName, setDraftBusinessName] = React.useState(businessName);
+  const [draftBusinessName, setDraftBusinessName] = React.useState("Usaha Saya");
+  const [savingBusinessName, setSavingBusinessName] = React.useState(false);
+  const [signingOut, setSigningOut] = React.useState(false);
 
   const quickAddRef = React.useRef<HTMLDivElement>(null);
   const accountMenuRef = React.useRef<HTMLDivElement>(null);
+
+  const skipAuthRedirect = breadcrumbOverride === "Tidak ditemukan";
+
+  React.useEffect(() => {
+    if (!skipAuthRedirect && !isSessionPending && !session) {
+      router.replace("/masuk");
+    }
+  }, [skipAuthRedirect, isSessionPending, session, router]);
+
+  React.useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+
+    Promise.all([api.getCafe(), api.getProposals()])
+      .then(([cafe, proposals]) => {
+        if (cancelled) return;
+        setBusinessName(cafe.name);
+        setActiveProposalCount(proposals.length);
+      })
+      .catch(() => {
+        // Silently ignore transient shell header fetch errors; page-level queries handle auth/errors.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session, pathname, shellRefreshTick]);
+
+  React.useEffect(() => {
+    function handleRefresh() {
+      setShellRefreshTick((tick) => tick + 1);
+    }
+    function handleBreadcrumb(event: Event) {
+      const custom = event as CustomEvent<string | null>;
+      setDetailBreadcrumbState({
+        pathname,
+        label: custom.detail ?? null,
+      });
+    }
+    window.addEventListener(RESTOKA_SHELL_REFRESH_EVENT, handleRefresh);
+    window.addEventListener(RESTOKA_BREADCRUMB_EVENT, handleBreadcrumb);
+    return () => {
+      window.removeEventListener(RESTOKA_SHELL_REFRESH_EVENT, handleRefresh);
+      window.removeEventListener(RESTOKA_BREADCRUMB_EVENT, handleBreadcrumb);
+    };
+  }, [pathname]);
 
   React.useEffect(() => {
     function handlePointerDown(event: MouseEvent) {
@@ -120,6 +187,9 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
       return [{ label: breadcrumbOverride }];
     }
 
+    if (pathname === "/dashboard" || pathname.startsWith("/dashboard/")) {
+      return [{ label: "Dashboard" }];
+    }
     if (pathname === "/stok" || pathname.startsWith("/stok/")) {
       return [{ label: "Stok" }];
     }
@@ -133,22 +203,18 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
       return [{ label: "Pemasok" }];
     }
     if (pathname.startsWith("/pemasok/")) {
-      const id = decodeURIComponent(pathname.slice("/pemasok/".length).split("/")[0] ?? "");
-      const supplier = suppliers.find((s) => s.id === id);
       return [
         { label: "Pemasok", href: "/pemasok" },
-        { label: supplier?.name ?? "Detail pemasok" },
+        { label: detailBreadcrumb ?? "Detail" },
       ];
     }
     if (pathname === "/usulan") {
       return [{ label: "Usulan" }];
     }
     if (pathname.startsWith("/usulan/")) {
-      const id = decodeURIComponent(pathname.slice("/usulan/".length).split("/")[0] ?? "");
-      const proposal = proposals.find((p) => p.id === id);
       return [
         { label: "Usulan", href: "/usulan" },
-        { label: proposal?.ingredientName ?? "Detail usulan" },
+        { label: detailBreadcrumb ?? "Detail" },
       ];
     }
     if (
@@ -164,11 +230,9 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
       return [{ label: "Pesanan" }];
     }
     if (pathname.startsWith("/pesanan/")) {
-      const id = decodeURIComponent(pathname.slice("/pesanan/".length).split("/")[0] ?? "");
-      const order = purchaseOrders.find((o) => o.id === id);
       return [
         { label: "Pesanan", href: "/pesanan" },
-        { label: order?.supplierName ?? "Detail pesanan" },
+        { label: detailBreadcrumb ?? "Detail" },
       ];
     }
     if (
@@ -179,18 +243,45 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
     }
 
     return [{ label: "Ringkasan" }];
-  }, [breadcrumbOverride, pathname, suppliers, proposals, purchaseOrders]);
+  }, [breadcrumbOverride, pathname, detailBreadcrumb]);
 
-  function handleSaveBusinessName(event: React.FormEvent) {
+  async function handleSaveBusinessName(event: React.FormEvent) {
     event.preventDefault();
     const cleaned = draftBusinessName.trim();
     if (!cleaned) {
       toast.error("Nama usaha tidak boleh kosong.");
       return;
     }
-    setBusinessName(cleaned);
-    setRenameDialogOpen(false);
-    toast.success(`Nama usaha diperbarui menjadi "${cleaned}".`);
+
+    setSavingBusinessName(true);
+    try {
+      const updated = await api.updateCafe(cleaned);
+      setBusinessName(updated.name);
+      setRenameDialogOpen(false);
+      toast.success(`Nama usaha diperbarui menjadi "${updated.name}".`);
+    } catch (error) {
+      const message =
+        error instanceof ApiClientError
+          ? error.message
+          : "Gagal memperbarui nama usaha. Coba lagi.";
+      toast.error(message);
+    } finally {
+      setSavingBusinessName(false);
+    }
+  }
+
+  async function handleSignOut() {
+    if (signingOut) return;
+    setSigningOut(true);
+    setAccountMenuOpen(false);
+    try {
+      await authClient.signOut();
+    } catch {
+      // Proceed to sign-in screen even if signOut returned an error.
+    } finally {
+      setSigningOut(false);
+      router.replace("/masuk");
+    }
   }
 
   function isNavItemActive(item: NavItem): boolean {
@@ -205,6 +296,10 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
     }
     return false;
   }
+
+  const userName = session?.user?.name?.trim() || "Pemilik";
+  const userEmail = session?.user?.email?.trim() || "";
+  const userInitial = getUserInitial(session?.user?.name, session?.user?.email);
 
   function renderNavLinks(collapsed: boolean, onNavigate?: () => void) {
     return (
@@ -276,7 +371,7 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
             </Button>
 
             <Link
-              href="/stok"
+              href="/dashboard"
               className="inline-flex items-center shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
             >
               <RestokaLogo size="sm" />
@@ -364,7 +459,7 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
               )}
             </div>
 
-            {/* 14a Account menu — circular 36px icon-only white button */}
+            {/* Account menu — circular 36px icon-only white button */}
             <div className="relative" ref={accountMenuRef}>
               <button
                 type="button"
@@ -383,14 +478,14 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
               {accountMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-56 rounded-2xl border border-[#DCE4E3] bg-white p-2 shadow-sm z-40"
+                  className="absolute right-0 mt-2 w-60 rounded-2xl border border-[#DCE4E3] bg-white p-2 shadow-sm z-40"
                 >
                   <div className="px-3 py-2">
                     <p className="text-sm font-semibold text-[#102A2C] truncate">
                       {businessName}
                     </p>
                     <p className="text-xs text-[#526465] truncate">
-                      pemilik@usaha.id
+                      {userEmail || userName}
                     </p>
                   </div>
                   <div className="my-1.5 h-px bg-[#DCE4E3]" />
@@ -406,15 +501,16 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
                   >
                     Ubah nama usaha
                   </button>
-                 
-                  <Link
-                    href="/masuk"
+
+                  <button
+                    type="button"
                     role="menuitem"
-                    onClick={() => setAccountMenuOpen(false)}
-                    className="flex items-center rounded-xl px-3 py-2 text-sm text-[#102A2C] hover:bg-[#F7FAFA] transition-colors"
+                    disabled={signingOut}
+                    onClick={() => void handleSignOut()}
+                    className="flex w-full items-center rounded-xl px-3 py-2 text-sm text-[#102A2C] hover:bg-[#F7FAFA] transition-colors text-left disabled:opacity-60"
                   >
-                    Keluar
-                  </Link>
+                    {signingOut ? "Keluar..." : "Keluar"}
+                  </button>
                 </div>
               )}
             </div>
@@ -464,12 +560,12 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
             )}
           >
             <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[#102A2C] text-white text-xs font-semibold">
-              P
+              {userInitial}
             </span>
             {!sidebarCollapsed && (
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-[#102A2C] leading-tight truncate">
-                  Pemilik
+                  {userName}
                 </p>
                 <p className="text-xs text-[#526465] truncate">
                   {businessName}
@@ -499,11 +595,11 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
           <div className="p-4">
             <div className="flex items-center gap-2.5 px-1">
               <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[#102A2C] text-white text-xs font-semibold">
-                P
+                {userInitial}
               </span>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-[#102A2C] leading-tight truncate">
-                  Pemilik
+                  {userName}
                 </p>
                 <p className="text-xs text-[#526465] truncate">
                   {businessName}
@@ -514,10 +610,10 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
         </SheetContent>
       </Sheet>
 
-      {/* 14b Rename Business Dialog */}
+      {/* Rename Business Dialog */}
       <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
         <DialogContent className="sm:max-w-md rounded-2xl border border-[#DCE4E3] bg-white">
-          <form onSubmit={handleSaveBusinessName}>
+          <form onSubmit={(e) => void handleSaveBusinessName(e)}>
             <DialogHeader>
               <DialogTitle className="text-[#102A2C]">
                 Ubah nama usaha
@@ -541,6 +637,7 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
                 onChange={(e) => setDraftBusinessName(e.target.value)}
                 placeholder="Contoh: Kopi Pagi Nusantara"
                 className="h-10 bg-[#F7FAFA] border-[#DCE4E3]"
+                disabled={savingBusinessName}
                 autoFocus
               />
             </div>
@@ -549,6 +646,7 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={savingBusinessName}
                 onClick={() => setRenameDialogOpen(false)}
                 className="rounded-full border-0 bg-[#EEF2F2] px-5 text-[#102A2C] hover:bg-[#DCE4E3]"
               >
@@ -556,9 +654,10 @@ export function AppShell({ children, breadcrumbOverride }: AppShellProps) {
               </Button>
               <Button
                 type="submit"
+                disabled={savingBusinessName}
                 className="rounded-full bg-[#0F6B6F] px-5 text-white hover:bg-[#0C575A]"
               >
-                Simpan
+                {savingBusinessName ? "Menyimpan..." : "Simpan"}
               </Button>
             </DialogFooter>
           </form>

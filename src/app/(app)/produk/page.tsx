@@ -4,13 +4,16 @@ import * as React from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
-  useRestokaStore,
+  api,
+  ApiClientError,
   formatNumber,
   formatRupiah,
-  type MenuItem,
-  type RecipeItem,
-} from "@/lib/mock-store";
+  notifyShellRefresh,
+  type ApiIngredient,
+  type ApiMenuItem,
+} from "@/lib/api-client";
 import { Input } from "@/components/ui/input";
+import { TablePageSkeleton } from "@/components/restoka/page-skeletons";
 import {
   Dialog,
   DialogContent,
@@ -36,27 +39,64 @@ function formatUnit(unit: string): string {
 }
 
 export default function ProdukPage() {
-  const menuItems = useRestokaStore((s) => s.menuItems);
-  const ingredients = useRestokaStore((s) => s.ingredients);
-  const addMenuItem = useRestokaStore((s) => s.addMenuItem);
-  const updateMenuItem = useRestokaStore((s) => s.updateMenuItem);
+  const [menuItems, setMenuItems] = React.useState<ApiMenuItem[]>([]);
+  const [ingredients, setIngredients] = React.useState<ApiIngredient[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [reloadTick, setReloadTick] = React.useState(0);
 
   const ingredientMap = React.useMemo(() => {
     const map = new Map<string, { name: string; unit: string }>();
     for (const ing of ingredients) {
-      map.set(ing.id, { name: ing.name, unit: formatUnit(ing.unit) });
+      map.set(ing.id, { name: ing.name, unit: formatUnit(ing.uom) });
     }
     return map;
   }, [ingredients]);
 
   // Modal state (shared structure for 09c Tambah & 09e Ubah)
   const [modalMode, setModalMode] = React.useState<"add" | "edit" | null>(null);
-  const [editingItem, setEditingItem] = React.useState<MenuItem | null>(null);
+  const [editingItem, setEditingItem] = React.useState<ApiMenuItem | null>(
+    null
+  );
   const [name, setName] = React.useState("");
   const [price, setPrice] = React.useState("");
   const [recipeRows, setRecipeRows] = React.useState<DraftRecipeRow[]>([]);
   const [nameError, setNameError] = React.useState<string | null>(null);
   const [formError, setFormError] = React.useState<string | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.getMenuItems(), api.getIngredients()])
+      .then(([loadedMenu, loadedIngredients]) => {
+        if (!cancelled) {
+          setMenuItems(loadedMenu);
+          setIngredients(loadedIngredients);
+          setLoadError(null);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : "Gagal memuat daftar produk. Silakan coba lagi."
+          );
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadTick]);
+
+  function handleRetry() {
+    setLoading(true);
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }
 
   function openAddModal() {
     setModalMode("add");
@@ -72,7 +112,7 @@ export default function ProdukPage() {
     );
   }
 
-  function openEditModal(item: MenuItem) {
+  function openEditModal(item: ApiMenuItem) {
     setModalMode("edit");
     setEditingItem(item);
     setName(item.name);
@@ -80,11 +120,11 @@ export default function ProdukPage() {
     setNameError(null);
     setFormError(null);
     setRecipeRows(
-      item.recipes.length > 0
-        ? item.recipes.map((r) => ({
+      item.recipe.length > 0
+        ? item.recipe.map((r) => ({
             key: makeRowKey(),
             ingredientId: r.ingredientId,
-            quantity: String(r.quantity),
+            quantity: String(r.qtyPerServing),
           }))
         : ingredients.length > 0
           ? [{ key: makeRowKey(), ingredientId: ingredients[0].id, quantity: "" }]
@@ -93,6 +133,7 @@ export default function ProdukPage() {
   }
 
   function closeModal() {
+    if (submitting) return;
     setModalMode(null);
     setEditingItem(null);
   }
@@ -121,31 +162,23 @@ export default function ProdukPage() {
     setRecipeRows((prev) => prev.filter((row) => row.key !== key));
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
+
     const cleanedName = name.trim();
     if (!cleanedName) {
       setNameError("Nama produk wajib diisi.");
       return;
     }
 
-    const isDuplicate = menuItems.some(
-      (m) =>
-        m.id !== editingItem?.id &&
-        m.name.trim().toLowerCase() === cleanedName.toLowerCase()
-    );
-    if (isDuplicate) {
-      setNameError("Nama produk sudah dipakai");
-      return;
-    }
-
     const priceNum = Number(price);
-    if (Number.isNaN(priceNum) || priceNum < 0) {
+    if (price.trim() === "" || Number.isNaN(priceNum) || priceNum < 0) {
       setFormError("Harga jual harus berupa angka 0 atau lebih.");
       return;
     }
 
-    const parsedRecipes: RecipeItem[] = [];
+    const parsedRecipe: { ingredientId: string; qtyPerServing: number }[] = [];
     for (const row of recipeRows) {
       if (!row.ingredientId) continue;
       const qty = Number(row.quantity);
@@ -153,33 +186,69 @@ export default function ProdukPage() {
         setFormError("Jumlah takaran setiap bahan harus lebih dari 0.");
         return;
       }
-      const existing = parsedRecipes.find(
+      const existing = parsedRecipe.find(
         (r) => r.ingredientId === row.ingredientId
       );
       if (existing) {
-        existing.quantity += qty;
+        existing.qtyPerServing += qty;
       } else {
-        parsedRecipes.push({ ingredientId: row.ingredientId, quantity: qty });
+        parsedRecipe.push({
+          ingredientId: row.ingredientId,
+          qtyPerServing: qty,
+        });
       }
     }
 
-    if (modalMode === "add") {
-      addMenuItem({
-        name: cleanedName,
-        price: priceNum,
-        recipes: parsedRecipes,
-      });
-      toast.success(`Produk "${cleanedName}" berhasil ditambahkan.`);
-    } else if (modalMode === "edit" && editingItem) {
-      updateMenuItem(editingItem.id, {
-        name: cleanedName,
-        price: priceNum,
-        recipes: parsedRecipes,
-      });
-      toast.success(`Produk "${cleanedName}" berhasil diperbarui.`);
-    }
+    setSubmitting(true);
+    setNameError(null);
+    setFormError(null);
 
-    closeModal();
+    try {
+      if (modalMode === "add") {
+        await api.createMenuItem({
+          name: cleanedName,
+          price: Math.round(priceNum),
+          recipe: parsedRecipe,
+        });
+        toast.success(`Produk "${cleanedName}" berhasil ditambahkan.`);
+      } else if (modalMode === "edit" && editingItem) {
+        await api.updateMenuItem(editingItem.id, {
+          name: cleanedName,
+          price: Math.round(priceNum),
+          recipe: parsedRecipe,
+        });
+        toast.success(`Produk "${cleanedName}" berhasil diperbarui.`);
+      }
+
+      const [freshMenu, freshIngredients] = await Promise.all([
+        api.getMenuItems(),
+        api.getIngredients(),
+      ]);
+      setMenuItems(freshMenu);
+      setIngredients(freshIngredients);
+      notifyShellRefresh();
+      setModalMode(null);
+      setEditingItem(null);
+    } catch (err: unknown) {
+      if (
+        err instanceof ApiClientError &&
+        (err.status === 409 || err.code === "NAME_TAKEN")
+      ) {
+        setNameError("Nama produk sudah dipakai");
+      } else {
+        setFormError(
+          err instanceof Error
+            ? err.message
+            : "Gagal menyimpan produk. Silakan coba lagi."
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (loading) {
+    return <TablePageSkeleton />;
   }
 
   return (
@@ -192,14 +261,15 @@ export default function ProdukPage() {
               Produk
             </h1>
             <p className="mt-1 text-[13px] text-[#526465]">
-              Yang Anda jual. Setiap penjualan mengurangi stok sesuai isi produknya.
+              Yang Anda jual. Setiap penjualan mengurangi stok sesuai isi
+              produknya.
             </p>
           </div>
 
           <button
             type="button"
             onClick={openAddModal}
-            className="inline-flex h-9 self-start sm:self-auto items-center justify-center rounded-full bg-[#0F6B6F] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+            className="inline-flex h-9 self-start items-center justify-center rounded-full bg-[#0F6B6F] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] sm:self-auto"
           >
             Tambah produk
           </button>
@@ -208,14 +278,31 @@ export default function ProdukPage() {
 
       {/* Main content card */}
       <section className="rounded-2xl border border-[#DCE4E3] bg-white px-6 py-5">
-        {menuItems.length === 0 ? (
+        {loadError ? (
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <h2 className="text-[16px] font-bold text-[#102A2C]">
+              Gagal memuat daftar produk
+            </h2>
+            <p className="mt-1 max-w-md text-[13px] text-[#526465]">
+              {loadError}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="mt-5 inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : menuItems.length === 0 ? (
           /* 09b Empty state */
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <h2 className="text-[16px] font-bold text-[#102A2C]">
               Belum ada produk terdaftar
             </h2>
             <p className="mt-1 max-w-md text-[13px] text-[#526465]">
-              Tambahkan produk yang Anda jual beserta isi bahannya agar setiap penjualan otomatis mengurangi stok.
+              Tambahkan produk yang Anda jual beserta isi bahannya agar setiap
+              penjualan otomatis mengurangi stok.
             </p>
             <button
               type="button"
@@ -246,18 +333,22 @@ export default function ProdukPage() {
               <tbody className="divide-y divide-[#DCE4E3]">
                 {menuItems.map((item) => {
                   const recipeSummary =
-                    item.recipes.length === 0
+                    item.recipe.length === 0
                       ? "Belum ada bahan"
-                      : item.recipes
+                      : item.recipe
                           .map((r) => {
                             const meta = ingredientMap.get(r.ingredientId);
+                            const unitLabel = r.uom
+                              ? formatUnit(r.uom)
+                              : (meta?.unit ?? "");
+                            const itemName = r.name || meta?.name || "Bahan";
                             const qtyPart = [
-                              formatNumber(r.quantity),
-                              meta?.unit ?? "",
+                              formatNumber(r.qtyPerServing),
+                              unitLabel,
                             ]
                               .filter(Boolean)
                               .join(" ");
-                            return `${qtyPart} ${meta?.name ?? "Bahan"}`.trim();
+                            return `${qtyPart} ${itemName}`.trim();
                           })
                           .join(", ");
 
@@ -393,9 +484,14 @@ export default function ProdukPage() {
                   <>
                     <div className="max-h-60 space-y-3 overflow-y-auto pr-0.5">
                       {recipeRows.map((row, idx) => {
-                        const selectedMeta = ingredientMap.get(row.ingredientId);
+                        const selectedMeta = ingredientMap.get(
+                          row.ingredientId
+                        );
                         return (
-                          <div key={row.key} className="grid grid-cols-2 gap-3">
+                          <div
+                            key={row.key}
+                            className="grid grid-cols-2 gap-3"
+                          >
                             <div>
                               <label
                                 htmlFor={`produk-barang-${row.key}`}
@@ -491,15 +587,21 @@ export default function ProdukPage() {
               <button
                 type="button"
                 onClick={closeModal}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3]"
+                disabled={submitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+                disabled={submitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] disabled:opacity-50"
               >
-                {modalMode === "edit" ? "Simpan perubahan" : "Simpan produk"}
+                {submitting
+                  ? "Menyimpan..."
+                  : modalMode === "edit"
+                    ? "Simpan perubahan"
+                    : "Simpan produk"}
               </button>
             </div>
           </form>

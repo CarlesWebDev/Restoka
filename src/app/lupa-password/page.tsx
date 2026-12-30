@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { AlertCircle, CheckCircle2, Eye, EyeOff } from "lucide-react";
 import { cn } from "cn";
+import { authClient, mapAuthError } from "@/lib/auth-client";
 import { AuthSplitLayout } from "@/components/restoka/auth-split-layout";
 import { RestokaLogo } from "@/components/restoka/restoka-logo";
 
@@ -17,6 +18,7 @@ export default function LupaPasswordPage() {
 
   const [email, setEmail] = React.useState("");
   const [emailError, setEmailError] = React.useState<string | null>(null);
+  const [isSendingCode, setIsSendingCode] = React.useState(false);
 
   const [otpDigits, setOtpDigits] = React.useState<string[]>(
     Array(OTP_LENGTH).fill("")
@@ -27,6 +29,8 @@ export default function LupaPasswordPage() {
   const [resetSubmitted, setResetSubmitted] = React.useState(false);
   const [otpError, setOtpError] = React.useState<string | null>(null);
   const [countdown, setCountdown] = React.useState(0);
+  const [isResetting, setIsResetting] = React.useState(false);
+  const [isResending, setIsResending] = React.useState(false);
 
   const otpInputRefs = React.useRef<Array<HTMLInputElement | null>>([]);
 
@@ -43,23 +47,41 @@ export default function LupaPasswordPage() {
     (passwordTouched && newPassword.length > 0 && isPasswordShort) ||
     (resetSubmitted && isPasswordShort);
 
-  const handleRequestReset = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleRequestReset = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!email.trim() || !email.includes("@")) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes("@")) {
       setEmailError("Masukkan alamat email yang valid.");
       return;
     }
+
     setEmailError(null);
-    setStep(2);
-    setOtpDigits(Array(OTP_LENGTH).fill(""));
-    setNewPassword("");
-    setPasswordTouched(false);
-    setResetSubmitted(false);
-    setOtpError(null);
-    setCountdown(60);
-    window.setTimeout(() => {
-      otpInputRefs.current[0]?.focus();
-    }, 50);
+    setIsSendingCode(true);
+    try {
+      const { error } = await authClient.emailOtp.requestPasswordReset({
+        email: trimmedEmail,
+      });
+
+      if (error) {
+        setEmailError(mapAuthError(error.code, error.message));
+        return;
+      }
+
+      setStep(2);
+      setOtpDigits(Array(OTP_LENGTH).fill(""));
+      setNewPassword("");
+      setPasswordTouched(false);
+      setResetSubmitted(false);
+      setOtpError(null);
+      setCountdown(60);
+      window.setTimeout(() => {
+        otpInputRefs.current[0]?.focus();
+      }, 50);
+    } catch {
+      setEmailError("Gagal mengirim kode reset. Silakan coba lagi.");
+    } finally {
+      setIsSendingCode(false);
+    }
   };
 
   const handleOtpChange = (index: number, rawValue: string) => {
@@ -100,7 +122,7 @@ export default function LupaPasswordPage() {
     otpInputRefs.current[focusIdx]?.focus();
   };
 
-  const handleResetSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleResetSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setResetSubmitted(true);
     setPasswordTouched(true);
@@ -111,27 +133,60 @@ export default function LupaPasswordPage() {
       return;
     }
 
-    if (code === "000000") {
-      setOtpError("Kode salah atau sudah kedaluwarsa.");
-      return;
-    }
-
     if (isPasswordShort) {
       return;
     }
 
     setOtpError(null);
-    setStep(3);
+    setIsResetting(true);
+    try {
+      const { error } = await authClient.emailOtp.resetPassword({
+        email: email.trim(),
+        otp: code,
+        password: newPassword,
+      });
+
+      if (error) {
+        setOtpError(mapAuthError(error.code, error.message));
+        return;
+      }
+
+      setStep(3);
+    } catch {
+      setOtpError("Gagal menyimpan password baru. Silakan coba lagi.");
+    } finally {
+      setIsResetting(false);
+    }
   };
 
-  const handleResend = () => {
-    if (countdown > 0) return;
-    setOtpDigits(Array(OTP_LENGTH).fill(""));
+  const handleResend = async () => {
+    if (countdown > 0 || isResending) return;
+
+    setIsResending(true);
     setOtpError(null);
-    setCountdown(60);
-    window.setTimeout(() => {
-      otpInputRefs.current[0]?.focus();
-    }, 50);
+    try {
+      const { error } = await authClient.emailOtp.requestPasswordReset({
+        email: email.trim(),
+      });
+
+      if (error) {
+        setOtpError(mapAuthError(error.code, error.message));
+        if (error.code === "TOO_MANY_CODES") {
+          setCountdown(60);
+        }
+        return;
+      }
+
+      setOtpDigits(Array(OTP_LENGTH).fill(""));
+      setCountdown(60);
+      window.setTimeout(() => {
+        otpInputRefs.current[0]?.focus();
+      }, 50);
+    } catch {
+      setOtpError("Gagal mengirim ulang kode. Silakan coba lagi.");
+    } finally {
+      setIsResending(false);
+    }
   };
 
   return (
@@ -172,6 +227,7 @@ export default function LupaPasswordPage() {
                 type="email"
                 autoComplete="email"
                 value={email}
+                disabled={isSendingCode}
                 onChange={(e) => {
                   setEmail(e.target.value);
                   if (emailError) setEmailError(null);
@@ -179,7 +235,7 @@ export default function LupaPasswordPage() {
                 placeholder="nama@usaha.id"
                 aria-invalid={Boolean(emailError)}
                 className={cn(
-                  "h-11 w-full rounded-xl border bg-white px-3.5 text-sm text-[#102A2C] placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15",
+                  "h-11 w-full rounded-xl border bg-white px-3.5 text-sm text-[#102A2C] placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15 disabled:opacity-60",
                   emailError ? "border-[#C9461F]" : "border-[#DCE4E3]"
                 )}
               />
@@ -196,9 +252,10 @@ export default function LupaPasswordPage() {
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center h-11 px-5 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
+              disabled={isSendingCode}
+              className="w-full inline-flex items-center justify-center h-11 px-5 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] disabled:bg-[#DCE4E3] disabled:text-[#8A9798] disabled:cursor-not-allowed text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
             >
-              Kirim kode
+              {isSendingCode ? "Mengirim kode..." : "Kirim kode"}
             </button>
           </form>
 
@@ -243,7 +300,7 @@ export default function LupaPasswordPage() {
             noValidate
             className="mt-6 space-y-5"
           >
-            <fieldset>
+            <fieldset disabled={isResetting}>
               <legend className="sr-only">Kode verifikasi 6 digit</legend>
               <div className="grid grid-cols-6 gap-2">
                 {otpDigits.map((digit, index) => (
@@ -263,7 +320,7 @@ export default function LupaPasswordPage() {
                     aria-label={`Digit kode reset ke-${index + 1}`}
                     aria-invalid={Boolean(otpError)}
                     className={cn(
-                      "aspect-square w-full rounded-xl border bg-white text-center text-lg font-semibold tabular-nums text-[#102A2C] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15",
+                      "aspect-square w-full rounded-xl border bg-white text-center text-lg font-semibold tabular-nums text-[#102A2C] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15 disabled:opacity-60",
                       otpError ? "border-[#C9461F]" : "border-[#DCE4E3]"
                     )}
                   />
@@ -284,6 +341,7 @@ export default function LupaPasswordPage() {
                   type={showPassword ? "text" : "password"}
                   autoComplete="new-password"
                   value={newPassword}
+                  disabled={isResetting}
                   onChange={(e) => {
                     setNewPassword(e.target.value);
                     if (!passwordTouched) setPasswordTouched(true);
@@ -293,7 +351,7 @@ export default function LupaPasswordPage() {
                   aria-invalid={showPasswordError}
                   aria-describedby="reset-password-hint"
                   className={cn(
-                    "h-11 w-full rounded-xl border bg-white pl-3.5 pr-11 text-sm text-[#102A2C] placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15",
+                    "h-11 w-full rounded-xl border bg-white pl-3.5 pr-11 text-sm text-[#102A2C] placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15 disabled:opacity-60",
                     showPasswordError ? "border-[#C9461F]" : "border-[#DCE4E3]"
                   )}
                 />
@@ -333,9 +391,10 @@ export default function LupaPasswordPage() {
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center h-11 px-5 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
+              disabled={isResetting}
+              className="w-full inline-flex items-center justify-center h-11 px-5 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] disabled:bg-[#DCE4E3] disabled:text-[#8A9798] disabled:cursor-not-allowed text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
             >
-              Simpan password
+              {isResetting ? "Menyimpan..." : "Simpan password"}
             </button>
           </form>
 
@@ -344,12 +403,14 @@ export default function LupaPasswordPage() {
             <button
               type="button"
               onClick={handleResend}
-              disabled={countdown > 0}
+              disabled={countdown > 0 || isResending}
               className="font-semibold text-[#0F6B6F] hover:text-[#0C575A] disabled:text-[#8A9798] disabled:cursor-not-allowed tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] rounded"
             >
               {countdown > 0
                 ? `Kirim ulang kode (${countdown} dtk)`
-                : "Kirim ulang kode"}
+                : isResending
+                  ? "Mengirim..."
+                  : "Kirim ulang kode"}
             </button>
           </p>
         </div>

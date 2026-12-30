@@ -12,6 +12,8 @@ afterEach(() => {
 });
 
 test("without a key the mail is kept and nothing is sent", async () => {
+  delete process.env.RESEND_API_KEY;
+  delete process.env.EMAIL_FROM;
   const fetchMock = mock(() => Promise.resolve(new Response("{}")));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   await sendMail(mail);

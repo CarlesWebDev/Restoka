@@ -85,7 +85,7 @@ export const auth = betterAuth({
     google: {
       clientId: process.env.GOOGLE_CLIENT_ID ?? "",
       clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
-      prompt: "select_account",
+      // No forced prompt: Google auto-signs in when 1 account is active and shows account picker when 2+.
       // The app only uses the redirect. An ID token would be a login that a password
       // reset cannot end.
       disableIdTokenSignIn: true,

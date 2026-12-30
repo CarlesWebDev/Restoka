@@ -5,12 +5,20 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { toast } from "sonner";
 import {
-  useRestokaStore,
+  api,
+  ApiClientError,
   formatNumber,
+  formatPhoneDisplay,
   formatRupiah,
-  type SupplierPrice,
-} from "@/lib/mock-store";
+  formatShortDate,
+  notifyShellRefresh,
+  setBreadcrumbDetail,
+  type ApiIngredient,
+  type ApiSupplier,
+  type ApiSupplierPrice,
+} from "@/lib/api-client";
 import { Input } from "@/components/ui/input";
+import { TablePageSkeleton } from "@/components/restoka/page-skeletons";
 import {
   Dialog,
   DialogContent,
@@ -35,61 +43,110 @@ function formatUnit(unit: string): string {
   return cleaned;
 }
 
-function formatPhone(raw: string): string {
-  let digits = raw.replace(/\D/g, "");
-  if (digits.startsWith("0") && digits.length >= 9) {
-    digits = `62${digits.slice(1)}`;
-  }
-  if (digits.startsWith("62") && digits.length >= 10) {
-    const local = digits.slice(2);
-    const p1 = local.slice(0, 3);
-    const p2 = local.slice(3, 7);
-    const p3 = local.slice(7);
-    return `+62 ${p1} ${p2}${p3 ? ` ${p3}` : ""}`;
-  }
-  return raw;
-}
-
 export default function PemasokDetailPage() {
   const params = useParams<{ id: string }>();
   const supplierId = params?.id;
 
-  const suppliers = useRestokaStore((s) => s.suppliers);
-  const ingredients = useRestokaStore((s) => s.ingredients);
-  const updateSupplier = useRestokaStore((s) => s.updateSupplier);
-  const setSupplierPrice = useRestokaStore((s) => s.setSupplierPrice);
+  const [suppliers, setSuppliers] = React.useState<ApiSupplier[]>([]);
+  const [ingredients, setIngredients] = React.useState<ApiIngredient[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [reloadTick, setReloadTick] = React.useState(0);
 
-  const supplier = suppliers.find((s) => s.id === supplierId);
+  const supplier = React.useMemo(
+    () => suppliers.find((s) => s.id === supplierId) ?? null,
+    [suppliers, supplierId]
+  );
 
   const ingredientMap = React.useMemo(() => {
     const map = new Map<string, { name: string; unit: string }>();
     for (const ing of ingredients) {
-      map.set(ing.id, { name: ing.name, unit: formatUnit(ing.unit) });
+      map.set(ing.id, { name: ing.name, unit: formatUnit(ing.uom) });
     }
     return map;
   }, [ingredients]);
 
-  // Track effective dates locally when prices are updated in this session
-  const [effectiveDates, setEffectiveDates] = React.useState<
-    Record<string, string>
-  >({});
   const [banner, setBanner] = React.useState<PriceBanner>(null);
 
-  // Edit supplier modal
+  // Edit supplier modal (08i)
   const [editSupOpen, setEditSupOpen] = React.useState(false);
   const [supName, setSupName] = React.useState("");
-  const [supWa, setSupWa] = React.useState("");
+  const [supPhone, setSupPhone] = React.useState("");
   const [supShipping, setSupShipping] = React.useState("0");
+  const [supNameError, setSupNameError] = React.useState<string | null>(null);
   const [supError, setSupError] = React.useState<string | null>(null);
+  const [supSubmitting, setSupSubmitting] = React.useState(false);
 
   // 08g Set price modal
   const [priceOpen, setPriceOpen] = React.useState(false);
   const [selectedIngId, setSelectedIngId] = React.useState("");
   const [packSize, setPackSize] = React.useState("");
-  const [packUnit, setPackUnit] = React.useState("pak");
   const [pricePerPack, setPricePerPack] = React.useState("");
   const [minOrderPacks, setMinOrderPacks] = React.useState("1");
   const [priceError, setPriceError] = React.useState<string | null>(null);
+  const [priceSubmitting, setPriceSubmitting] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.getSuppliers(), api.getIngredients()])
+      .then(([loadedSuppliers, loadedIngredients]) => {
+        if (!cancelled) {
+          setSuppliers(loadedSuppliers);
+          setIngredients(loadedIngredients);
+          setLoadError(null);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : "Gagal memuat data pemasok. Silakan coba lagi."
+          );
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadTick]);
+
+  React.useEffect(() => {
+    setBreadcrumbDetail(supplier?.name ?? null);
+    return () => {
+      setBreadcrumbDetail(null);
+    };
+  }, [supplier?.name]);
+
+  function handleRetry() {
+    setLoading(true);
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }
+
+  if (loading) {
+    return <TablePageSkeleton />;
+  }
+
+  if (loadError) {
+    return (
+      <section className="rounded-2xl border border-[#DCE4E3] bg-white px-6 py-14 text-center">
+        <h1 className="text-[16px] font-bold text-[#102A2C]">
+          Gagal memuat data pemasok
+        </h1>
+        <p className="mt-1 text-[13px] text-[#526465]">{loadError}</p>
+        <button
+          type="button"
+          onClick={handleRetry}
+          className="mt-5 inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+        >
+          Coba lagi
+        </button>
+      </section>
+    );
+  }
 
   if (!supplier) {
     return (
@@ -98,7 +155,7 @@ export default function PemasokDetailPage() {
           Pemasok tidak ditemukan
         </h1>
         <p className="mt-1 text-[13px] text-[#526465]">
-          Data pemasok ini mungkin sudah berubah atau belum tersedia pada data contoh saat ini.
+          Data pemasok ini mungkin sudah berubah atau belum tersedia.
         </p>
         <Link
           href="/pemasok"
@@ -113,47 +170,71 @@ export default function PemasokDetailPage() {
   function openEditSupplierModal() {
     if (!supplier) return;
     setSupName(supplier.name);
-    setSupWa(supplier.whatsapp);
+    setSupPhone(supplier.phone);
     setSupShipping(String(supplier.shippingCost));
+    setSupNameError(null);
     setSupError(null);
     setEditSupOpen(true);
   }
 
-  function handleSaveSupplier(e: React.FormEvent) {
+  async function handleSaveSupplier(e: React.FormEvent) {
     e.preventDefault();
-    if (!supplier) return;
+    if (!supplier || supSubmitting) return;
+
     const cleanedName = supName.trim();
     if (!cleanedName) {
-      setSupError("Nama pemasok wajib diisi.");
+      setSupNameError("Nama pemasok wajib diisi.");
       return;
     }
-    const isDuplicate = suppliers.some(
-      (s) =>
-        s.id !== supplier.id &&
-        s.name.trim().toLowerCase() === cleanedName.toLowerCase()
-    );
-    if (isDuplicate) {
-      setSupError("Nama pemasok sudah dipakai");
-      return;
-    }
-    const cleanedWa = supWa.trim();
-    if (!cleanedWa) {
+
+    const cleanedPhone = supPhone.trim();
+    if (!cleanedPhone) {
       setSupError("Nomor WhatsApp wajib diisi.");
       return;
     }
+
     const shippingNum = Number(supShipping);
-    if (Number.isNaN(shippingNum) || shippingNum < 0) {
+    if (
+      supShipping.trim() === "" ||
+      Number.isNaN(shippingNum) ||
+      shippingNum < 0
+    ) {
       setSupError("Ongkos kirim harus berupa angka 0 atau lebih.");
       return;
     }
 
-    updateSupplier(supplier.id, {
-      name: cleanedName,
-      whatsapp: cleanedWa,
-      shippingCost: shippingNum,
-    });
-    setEditSupOpen(false);
-    toast.success(`Data pemasok "${cleanedName}" diperbarui.`);
+    setSupSubmitting(true);
+    setSupNameError(null);
+    setSupError(null);
+
+    try {
+      const updated = await api.updateSupplier(supplier.id, {
+        name: cleanedName,
+        phone: cleanedPhone,
+        shippingCost: Math.round(shippingNum),
+      });
+      setSuppliers((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      notifyShellRefresh();
+      setEditSupOpen(false);
+      toast.success(`Data pemasok "${cleanedName}" diperbarui.`);
+    } catch (err: unknown) {
+      if (
+        err instanceof ApiClientError &&
+        (err.status === 409 || err.code === "NAME_TAKEN")
+      ) {
+        setSupNameError("Nama pemasok sudah dipakai");
+      } else {
+        setSupError(
+          err instanceof Error
+            ? err.message
+            : "Gagal menyimpan perubahan pemasok."
+        );
+      }
+    } finally {
+      setSupSubmitting(false);
+    }
   }
 
   function hydratePriceFormForIngredient(ingId: string) {
@@ -162,19 +243,17 @@ export default function PemasokDetailPage() {
     setSelectedIngId(ingId);
     if (existing) {
       setPackSize(String(existing.packSize));
-      setPackUnit(existing.packUnit);
       setPricePerPack(String(existing.pricePerPack));
       setMinOrderPacks(String(existing.minOrderPacks));
     } else {
       setPackSize("1000");
-      setPackUnit("pak");
       setPricePerPack("");
       setMinOrderPacks("1");
     }
     setPriceError(null);
   }
 
-  function openPriceModal(existingPrice?: SupplierPrice) {
+  function openPriceModal(existingPrice?: ApiSupplierPrice) {
     if (existingPrice) {
       hydratePriceFormForIngredient(existingPrice.ingredientId);
     } else if (ingredients.length > 0) {
@@ -190,9 +269,10 @@ export default function PemasokDetailPage() {
     setPriceOpen(true);
   }
 
-  function handleSavePrice(e: React.FormEvent) {
+  async function handleSavePrice(e: React.FormEvent) {
     e.preventDefault();
-    if (!supplier) return;
+    if (!supplier || priceSubmitting) return;
+
     if (!selectedIngId) {
       setPriceError("Pilih barang terlebih dahulu.");
       return;
@@ -201,7 +281,6 @@ export default function PemasokDetailPage() {
     const sizeNum = Number(packSize);
     const priceNum = Number(pricePerPack);
     const minOrderNum = Number(minOrderPacks);
-    const cleanedPackUnit = packUnit.trim() || "pak";
 
     if (Number.isNaN(sizeNum) || sizeNum <= 0) {
       setPriceError("Isi per pak harus lebih dari 0.");
@@ -219,47 +298,56 @@ export default function PemasokDetailPage() {
     const previous = supplier.prices.find(
       (p) => p.ingredientId === selectedIngId
     );
-    const { priceIncreased } = setSupplierPrice(supplier.id, {
-      ingredientId: selectedIngId,
-      packSize: sizeNum,
-      packUnit: cleanedPackUnit,
-      pricePerPack: priceNum,
-      minOrderPacks: Math.round(minOrderNum),
-    });
+    const roundedPrice = Math.round(priceNum);
 
-    const todayLabel = new Date().toLocaleDateString("id-ID", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
-    setEffectiveDates((prev) => ({ ...prev, [selectedIngId]: todayLabel }));
+    setPriceSubmitting(true);
+    setPriceError(null);
 
-    const itemName = ingredientMap.get(selectedIngId)?.name ?? "Barang";
-    setPriceOpen(false);
-
-    if (priceIncreased && previous) {
-      setBanner({
-        type: "increased",
-        itemName,
-        oldPrice: previous.pricePerPack,
-        newPrice: priceNum,
+    try {
+      const updatedSupplier = await api.setSupplierPrice(supplier.id, {
+        ingredientId: selectedIngId,
+        packSize: sizeNum,
+        pricePerPack: roundedPrice,
+        minOrderPacks: Math.round(minOrderNum),
       });
-      toast.warning(
-        `Harga ${itemName} naik tersimpan. Agen AI telah membuat usulan.`
+
+      setSuppliers((prev) =>
+        prev.map((item) =>
+          item.id === updatedSupplier.id ? updatedSupplier : item
+        )
       );
-    } else {
-      setBanner({ type: "saved", itemName });
-      toast.success(`Harga ${itemName} tersimpan.`);
+      notifyShellRefresh();
+
+      const itemName = ingredientMap.get(selectedIngId)?.name ?? "Barang";
+      setPriceOpen(false);
+
+      if (previous && roundedPrice > previous.pricePerPack) {
+        setBanner({
+          type: "increased",
+          itemName,
+          oldPrice: previous.pricePerPack,
+          newPrice: roundedPrice,
+        });
+        toast.warning(
+          `Harga ${itemName} naik tersimpan. Periksa dampaknya di Agen AI.`
+        );
+      } else {
+        setBanner({ type: "saved", itemName });
+        toast.success(`Harga ${itemName} tersimpan.`);
+      }
+    } catch (err: unknown) {
+      setPriceError(
+        err instanceof Error
+          ? err.message
+          : "Gagal menyimpan harga. Silakan coba lagi."
+      );
+    } finally {
+      setPriceSubmitting(false);
     }
   }
 
   const selectedIngMeta = ingredientMap.get(selectedIngId);
   const selectedUomLabel = selectedIngMeta?.unit ?? "satuan";
-  const defaultEffectiveDate = new Date().toLocaleDateString("id-ID", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
 
   return (
     <div className="space-y-4">
@@ -300,7 +388,7 @@ export default function PemasokDetailPage() {
 
           <div className="flex shrink-0 items-center gap-3">
             <Link
-              href="/usulan"
+              href={`/usulan?priceSupplierId=${encodeURIComponent(supplier.id)}`}
               className="inline-flex h-8 items-center justify-center rounded-full bg-[#0F6B6F] px-4 text-[12px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
             >
               Periksa dampak di Agen AI
@@ -324,7 +412,7 @@ export default function PemasokDetailPage() {
               {supplier.name}
             </h1>
             <p className="mt-1 text-[13px] text-[#526465] tabular-nums">
-              {formatPhone(supplier.whatsapp)}, ongkir{" "}
+              {formatPhoneDisplay(supplier.phone)}, ongkir{" "}
               {supplier.shippingCost === 0
                 ? "Rp0"
                 : formatRupiah(supplier.shippingCost)}
@@ -363,7 +451,8 @@ export default function PemasokDetailPage() {
               Belum ada harga barang untuk pemasok ini
             </p>
             <p className="mt-1 max-w-md text-[13px] text-[#526465]">
-              Tambahkan isi kemasan, harga per pak, dan minimal pesan agar pemasok ini ikut dibandingkan saat belanja.
+              Tambahkan isi kemasan, harga per pak, dan minimal pesan agar
+              pemasok ini ikut dibandingkan saat belanja.
             </p>
             <button
               type="button"
@@ -406,7 +495,9 @@ export default function PemasokDetailPage() {
                       className="transition-colors hover:bg-[#F9FBFA]"
                     >
                       <td className="py-3.5 pr-4 align-middle text-[13px] font-semibold text-[#102A2C]">
-                        {meta?.name ?? "Barang terhapus"}
+                        {price.ingredientName ||
+                          meta?.name ||
+                          "Barang terhapus"}
                       </td>
 
                       <td className="px-4 py-3.5 align-middle text-left text-[13px] text-[#102A2C] tabular-nums">
@@ -418,15 +509,11 @@ export default function PemasokDetailPage() {
                       </td>
 
                       <td className="px-4 py-3.5 align-middle text-left text-[13px] text-[#526465] tabular-nums">
-                        {formatNumber(price.minOrderPacks)} {price.packUnit}
+                        {formatNumber(price.minOrderPacks)} pak
                       </td>
 
-                      <td
-                        suppressHydrationWarning
-                        className="px-4 py-3.5 align-middle text-left text-[13px] text-[#526465] tabular-nums"
-                      >
-                        {effectiveDates[price.ingredientId] ??
-                          defaultEffectiveDate}
+                      <td className="px-4 py-3.5 align-middle text-left text-[13px] text-[#526465] tabular-nums">
+                        {formatShortDate(price.effectiveAt)}
                       </td>
 
                       <td className="py-3.5 pl-4 align-middle text-right">
@@ -448,7 +535,12 @@ export default function PemasokDetailPage() {
       </section>
 
       {/* 08g Tambah / Ubah harga Dialog */}
-      <Dialog open={priceOpen} onOpenChange={setPriceOpen}>
+      <Dialog
+        open={priceOpen}
+        onOpenChange={(open) => {
+          if (!priceSubmitting) setPriceOpen(open);
+        }}
+      >
         <DialogContent
           showCloseButton={false}
           className="sm:max-w-md rounded-2xl border border-[#DCE4E3] bg-white p-6"
@@ -589,16 +681,17 @@ export default function PemasokDetailPage() {
               <button
                 type="button"
                 onClick={() => setPriceOpen(false)}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3]"
+                disabled={priceSubmitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                disabled={ingredients.length === 0}
+                disabled={ingredients.length === 0 || priceSubmitting}
                 className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] disabled:opacity-50"
               >
-                Simpan harga
+                {priceSubmitting ? "Menyimpan..." : "Simpan harga"}
               </button>
             </div>
           </form>
@@ -606,7 +699,12 @@ export default function PemasokDetailPage() {
       </Dialog>
 
       {/* 08i Ubah pemasok Dialog */}
-      <Dialog open={editSupOpen} onOpenChange={setEditSupOpen}>
+      <Dialog
+        open={editSupOpen}
+        onOpenChange={(open) => {
+          if (!supSubmitting) setEditSupOpen(open);
+        }}
+      >
         <DialogContent
           showCloseButton={false}
           className="sm:max-w-md rounded-2xl border border-[#DCE4E3] bg-white p-6"
@@ -634,12 +732,20 @@ export default function PemasokDetailPage() {
                   value={supName}
                   onChange={(e) => {
                     setSupName(e.target.value);
-                    if (supError) setSupError(null);
+                    if (supNameError) setSupNameError(null);
                   }}
                   placeholder="Pemasok B"
-                  aria-invalid={supError === "Nama pemasok sudah dipakai"}
+                  aria-invalid={supNameError === "Nama pemasok sudah dipakai"}
                   className="h-10 rounded-lg border-[#DCE4E3] bg-white text-[13px]"
                 />
+                {supNameError && (
+                  <p
+                    role="alert"
+                    className="mt-1.5 text-[12px] font-medium text-[#A63817]"
+                  >
+                    {supNameError}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -651,8 +757,11 @@ export default function PemasokDetailPage() {
                 </label>
                 <Input
                   id="detail-sup-wa"
-                  value={supWa}
-                  onChange={(e) => setSupWa(e.target.value)}
+                  value={supPhone}
+                  onChange={(e) => {
+                    setSupPhone(e.target.value);
+                    if (supError) setSupError(null);
+                  }}
                   placeholder="0812-3456-7890"
                   className="h-10 rounded-lg border-[#DCE4E3] bg-white text-[13px] tabular-nums"
                   required
@@ -678,7 +787,10 @@ export default function PemasokDetailPage() {
                     type="number"
                     min="0"
                     value={supShipping}
-                    onChange={(e) => setSupShipping(e.target.value)}
+                    onChange={(e) => {
+                      setSupShipping(e.target.value);
+                      if (supError) setSupError(null);
+                    }}
                     placeholder="15000"
                     className="h-10 rounded-lg border-[#DCE4E3] bg-white pl-9 text-[13px] tabular-nums"
                     required
@@ -703,15 +815,17 @@ export default function PemasokDetailPage() {
               <button
                 type="button"
                 onClick={() => setEditSupOpen(false)}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3]"
+                disabled={supSubmitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+                disabled={supSubmitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] disabled:opacity-50"
               >
-                Simpan perubahan
+                {supSubmitting ? "Menyimpan..." : "Simpan perubahan"}
               </button>
             </div>
           </form>

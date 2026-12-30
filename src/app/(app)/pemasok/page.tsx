@@ -4,11 +4,15 @@ import * as React from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
-  useRestokaStore,
+  api,
+  ApiClientError,
+  formatPhoneDisplay,
   formatRupiah,
-  type Supplier,
-} from "@/lib/mock-store";
+  notifyShellRefresh,
+  type ApiSupplier,
+} from "@/lib/api-client";
 import { Input } from "@/components/ui/input";
+import { TablePageSkeleton } from "@/components/restoka/page-skeletons";
 import {
   Dialog,
   DialogContent,
@@ -17,107 +21,143 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-function formatPhone(raw: string): string {
-  let digits = raw.replace(/\D/g, "");
-  if (digits.startsWith("0") && digits.length >= 9) {
-    digits = `62${digits.slice(1)}`;
-  }
-  if (digits.startsWith("62") && digits.length >= 10) {
-    const local = digits.slice(2);
-    const p1 = local.slice(0, 3);
-    const p2 = local.slice(3, 7);
-    const p3 = local.slice(7);
-    return `+62 ${p1} ${p2}${p3 ? ` ${p3}` : ""}`;
-  }
-  return raw;
-}
-
 export default function PemasokPage() {
-  const suppliers = useRestokaStore((s) => s.suppliers);
-  const ingredients = useRestokaStore((s) => s.ingredients);
-  const addSupplier = useRestokaStore((s) => s.addSupplier);
-  const updateSupplier = useRestokaStore((s) => s.updateSupplier);
-
-  const ingredientNameMap = React.useMemo(() => {
-    const map = new Map<string, string>();
-    for (const ing of ingredients) {
-      map.set(ing.id, ing.name);
-    }
-    return map;
-  }, [ingredients]);
+  const [suppliers, setSuppliers] = React.useState<ApiSupplier[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [reloadTick, setReloadTick] = React.useState(0);
 
   const [modalMode, setModalMode] = React.useState<"add" | "edit" | null>(null);
-  const [editingSupplier, setEditingSupplier] = React.useState<Supplier | null>(
-    null
-  );
+  const [editingSupplier, setEditingSupplier] =
+    React.useState<ApiSupplier | null>(null);
   const [name, setName] = React.useState("");
-  const [whatsapp, setWhatsapp] = React.useState("");
+  const [phone, setPhone] = React.useState("");
   const [shippingCost, setShippingCost] = React.useState("0");
   const [nameError, setNameError] = React.useState<string | null>(null);
   const [formError, setFormError] = React.useState<string | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    api
+      .getSuppliers()
+      .then((data) => {
+        if (!cancelled) {
+          setSuppliers(data);
+          setLoadError(null);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : "Gagal memuat daftar pemasok. Silakan coba lagi."
+          );
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadTick]);
+
+  function handleRetry() {
+    setLoading(true);
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }
 
   function openAddModal() {
     setModalMode("add");
     setEditingSupplier(null);
     setName("");
-    setWhatsapp("");
+    setPhone("");
     setShippingCost("0");
     setNameError(null);
     setFormError(null);
   }
 
   function closeModal() {
+    if (submitting) return;
     setModalMode(null);
     setEditingSupplier(null);
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
+
     const cleanedName = name.trim();
     if (!cleanedName) {
       setNameError("Nama pemasok wajib diisi.");
       return;
     }
 
-    const isDuplicate = suppliers.some(
-      (sup) =>
-        sup.id !== editingSupplier?.id &&
-        sup.name.trim().toLowerCase() === cleanedName.toLowerCase()
-    );
-    if (isDuplicate) {
-      setNameError("Nama pemasok sudah dipakai");
-      return;
-    }
-
-    const cleanedWa = whatsapp.trim();
-    if (!cleanedWa) {
+    const cleanedPhone = phone.trim();
+    if (!cleanedPhone) {
       setFormError("Nomor WhatsApp pemasok wajib diisi.");
       return;
     }
 
     const shippingNum = Number(shippingCost);
-    if (Number.isNaN(shippingNum) || shippingNum < 0) {
+    if (
+      shippingCost.trim() === "" ||
+      Number.isNaN(shippingNum) ||
+      shippingNum < 0
+    ) {
       setFormError("Ongkos kirim harus berupa angka 0 atau lebih.");
       return;
     }
 
-    if (modalMode === "add") {
-      addSupplier({
-        name: cleanedName,
-        whatsapp: cleanedWa,
-        shippingCost: shippingNum,
-      });
-      toast.success(`Pemasok "${cleanedName}" berhasil ditambahkan.`);
-    } else if (modalMode === "edit" && editingSupplier) {
-      updateSupplier(editingSupplier.id, {
-        name: cleanedName,
-        whatsapp: cleanedWa,
-        shippingCost: shippingNum,
-      });
-      toast.success(`Data pemasok "${cleanedName}" diperbarui.`);
-    }
+    setSubmitting(true);
+    setNameError(null);
+    setFormError(null);
 
-    closeModal();
+    try {
+      if (modalMode === "add") {
+        await api.createSupplier({
+          name: cleanedName,
+          phone: cleanedPhone,
+          shippingCost: Math.round(shippingNum),
+        });
+        toast.success(`Pemasok "${cleanedName}" berhasil ditambahkan.`);
+      } else if (modalMode === "edit" && editingSupplier) {
+        await api.updateSupplier(editingSupplier.id, {
+          name: cleanedName,
+          phone: cleanedPhone,
+          shippingCost: Math.round(shippingNum),
+        });
+        toast.success(`Data pemasok "${cleanedName}" diperbarui.`);
+      }
+
+      const fresh = await api.getSuppliers();
+      setSuppliers(fresh);
+      notifyShellRefresh();
+      setModalMode(null);
+      setEditingSupplier(null);
+    } catch (err: unknown) {
+      if (
+        err instanceof ApiClientError &&
+        (err.status === 409 || err.code === "NAME_TAKEN")
+      ) {
+        setNameError("Nama pemasok sudah dipakai");
+      } else {
+        setFormError(
+          err instanceof Error
+            ? err.message
+            : "Gagal menyimpan pemasok. Silakan coba lagi."
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (loading) {
+    return <TablePageSkeleton />;
   }
 
   return (
@@ -130,14 +170,15 @@ export default function PemasokPage() {
               Pemasok
             </h1>
             <p className="mt-1 text-[13px] text-[#526465]">
-              Tempat Anda membeli barang. Restoka membandingkan harga, ongkir, dan minimal pesannya.
+              Tempat Anda membeli barang. Restoka membandingkan harga, ongkir,
+              dan minimal pesannya.
             </p>
           </div>
 
           <button
             type="button"
             onClick={openAddModal}
-            className="inline-flex h-9 self-start sm:self-auto items-center justify-center rounded-full bg-[#0F6B6F] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+            className="inline-flex h-9 self-start items-center justify-center rounded-full bg-[#0F6B6F] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] sm:self-auto"
           >
             Tambah pemasok
           </button>
@@ -146,14 +187,31 @@ export default function PemasokPage() {
 
       {/* Main white rounded card */}
       <section className="rounded-2xl border border-[#DCE4E3] bg-white px-6 py-5">
-        {suppliers.length === 0 ? (
+        {loadError ? (
+          <div className="flex flex-col items-center justify-center py-12 text-center">
+            <h2 className="text-[16px] font-bold text-[#102A2C]">
+              Gagal memuat daftar pemasok
+            </h2>
+            <p className="mt-1 max-w-md text-[13px] text-[#526465]">
+              {loadError}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="mt-5 inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : suppliers.length === 0 ? (
           /* 08b Empty state */
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <h2 className="text-[16px] font-bold text-[#102A2C]">
               Belum ada pemasok terdaftar
             </h2>
             <p className="mt-1 max-w-md text-[13px] text-[#526465]">
-              Tambahkan pemasok langganan Anda beserta ongkirnya agar Restoka bisa membandingkan harga terbaik.
+              Tambahkan pemasok langganan Anda beserta ongkirnya agar Restoka
+              bisa membandingkan harga terbaik.
             </p>
             <button
               type="button"
@@ -188,10 +246,7 @@ export default function PemasokPage() {
                     supplier.prices.length === 0
                       ? "Belum ada"
                       : supplier.prices
-                          .map(
-                            (p) =>
-                              ingredientNameMap.get(p.ingredientId) ?? "Barang"
-                          )
+                          .map((p) => p.ingredientName || "Barang")
                           .join(", ");
 
                   return (
@@ -204,7 +259,7 @@ export default function PemasokPage() {
                       </td>
 
                       <td className="px-4 py-3.5 align-middle text-left text-[13px] text-[#526465] tabular-nums">
-                        {formatPhone(supplier.whatsapp)}
+                        {formatPhoneDisplay(supplier.phone)}
                       </td>
 
                       <td className="px-4 py-3.5 align-middle text-left text-[13px] text-[#526465]">
@@ -296,9 +351,9 @@ export default function PemasokPage() {
                 </label>
                 <Input
                   id="pemasok-wa"
-                  value={whatsapp}
+                  value={phone}
                   onChange={(e) => {
-                    setWhatsapp(e.target.value);
+                    setPhone(e.target.value);
                     if (formError) setFormError(null);
                   }}
                   placeholder="0812-3456-7890"
@@ -354,15 +409,21 @@ export default function PemasokPage() {
               <button
                 type="button"
                 onClick={closeModal}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3]"
+                disabled={submitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-5 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#DCE4E3] disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F]"
+                disabled={submitting}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0D5B5F] disabled:opacity-50"
               >
-                {modalMode === "edit" ? "Simpan perubahan" : "Simpan pemasok"}
+                {submitting
+                  ? "Menyimpan..."
+                  : modalMode === "edit"
+                    ? "Simpan perubahan"
+                    : "Simpan pemasok"}
               </button>
             </div>
           </form>

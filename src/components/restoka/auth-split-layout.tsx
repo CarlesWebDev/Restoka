@@ -3,8 +3,10 @@
 import * as React from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { cn } from "cn";
+import { authClient } from "@/lib/auth-client";
 
 export type AuthIllustrationVariant =
   | "onboarding"
@@ -18,6 +20,7 @@ export interface AuthSplitLayoutProps {
   onBack?: () => void;
   backLabel?: string;
   illustration?: AuthIllustrationVariant;
+  redirectIfAuthenticated?: boolean;
   className?: string;
 }
 
@@ -76,9 +79,18 @@ export function AuthSplitLayout({
   onBack,
   backLabel = "Kembali",
   illustration = "onboarding",
+  redirectIfAuthenticated = true,
   className,
 }: AuthSplitLayoutProps) {
+  const router = useRouter();
+  const { data: session, isPending } = authClient.useSession();
   const [activeSlide, setActiveSlide] = React.useState(0);
+
+  React.useEffect(() => {
+    if (redirectIfAuthenticated && !isPending && session) {
+      router.replace("/dashboard");
+    }
+  }, [redirectIfAuthenticated, isPending, session, router]);
 
   const handlePrev = () => {
     setActiveSlide((prev) => (prev === 0 ? BENEFITS.length - 1 : prev - 1));

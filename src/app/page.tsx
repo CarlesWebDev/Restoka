@@ -143,7 +143,7 @@ export default function LandingPage() {
               Masuk
             </Link>
             <Link
-              href="/stok"
+              href="/dashboard"
               className="inline-flex items-center justify-center h-9 px-4 sm:px-5 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
             >
               Coba demo
@@ -176,10 +176,10 @@ export default function LandingPage() {
               {/* Text-only pill CTAs (no icons inside buttons) */}
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 <Link
-                  href="/stok"
+                  href="/dashboard"
                   className="inline-flex items-center justify-center h-11 px-6 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
                 >
-                  Buka demo stok
+                  Buka dashboard
                 </Link>
                 <Link
                   href="/daftar"
@@ -509,10 +509,10 @@ export default function LandingPage() {
                   Mulai sekarang
                 </Link>
                 <Link
-                  href="/stok"
+                  href="/dashboard"
                   className="inline-flex items-center justify-center h-11 px-6 rounded-full border border-white/35 text-white hover:bg-[#0C575A] text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F6B6F]"
                 >
-                  Buka demo stok
+                  Buka dashboard
                 </Link>
               </div>
             </div>
@@ -532,6 +532,9 @@ export default function LandingPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-[#526465]">
+            <Link href="/dashboard" className="hover:text-[#0F6B6F]">
+              Dashboard
+            </Link>
             <Link href="/stok" className="hover:text-[#0F6B6F]">
               Stok
             </Link>

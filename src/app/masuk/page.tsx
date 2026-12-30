@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "cn";
+import { authClient, mapAuthError } from "@/lib/auth-client";
 import {
   AuthSplitLayout,
   GoogleMark,
@@ -13,46 +14,114 @@ import {
 import { RestokaLogo } from "@/components/restoka/restoka-logo";
 import { AuthPageSkeleton } from "@/components/restoka/page-skeletons";
 
-function MasukForm({ errorParam }: { errorParam: string | null }) {
+const PENDING_SIGNUP_STORAGE_KEY = "restoka_pending_signup";
+
+function MasukForm({
+  errorParam,
+  initialEmail,
+}: {
+  errorParam: string | null;
+  initialEmail: string;
+}) {
   const router = useRouter();
 
   const isAccountNotLinked = errorParam === "account_not_linked";
   const isEmailNotVerified = errorParam === "email_not_verified";
 
-  const [email, setEmail] = React.useState(
-    isAccountNotLinked ? "nama@usaha.id" : ""
-  );
+  const [email, setEmail] = React.useState(initialEmail);
   const [password, setPassword] = React.useState("");
   const [rememberMe, setRememberMe] = React.useState(false);
   const [showPassword, setShowPassword] = React.useState(false);
   const [authError, setAuthError] = React.useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = React.useState(false);
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setAuthError(null);
 
-    const trimmedEmail = email.trim().toLowerCase();
-    if (
-      !trimmedEmail ||
-      !password ||
-      trimmedEmail === "salah@demo.id" ||
-      password === "salah"
-    ) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
       setAuthError("Email atau password salah.");
       return;
     }
 
-    setAuthError(null);
-    if (isAccountNotLinked) {
-      toast.success("Akun Google berhasil dihubungkan");
-    } else {
+    setIsSubmitting(true);
+    try {
+      const { error } = await authClient.signIn.email({
+        email: trimmedEmail,
+        password,
+        rememberMe,
+      });
+
+      if (error) {
+        if (error.code === "EMAIL_NOT_VERIFIED") {
+          try {
+            window.sessionStorage.setItem(
+              PENDING_SIGNUP_STORAGE_KEY,
+              JSON.stringify({ email: trimmedEmail, password })
+            );
+          } catch {
+            // Ignore storage unavailability
+          }
+
+          try {
+            await authClient.emailOtp.sendVerificationOtp({
+              email: trimmedEmail,
+              type: "email-verification",
+            });
+          } catch {
+            // Ignore 429 or transient send error per docs/api.md
+          }
+
+          router.push(`/otp?email=${encodeURIComponent(trimmedEmail)}`);
+          return;
+        }
+
+        setAuthError(mapAuthError(error.code, error.message));
+        return;
+      }
+
+      if (isAccountNotLinked) {
+        const linkRes = await authClient.linkSocial({
+          provider: "google",
+          callbackURL: "/dashboard",
+        });
+
+        if (linkRes?.error) {
+          setAuthError(mapAuthError(linkRes.error.code, linkRes.error.message));
+          return;
+        }
+
+        return;
+      }
+
       toast.success("Berhasil masuk ke Restoka");
+      router.replace("/dashboard");
+    } catch {
+      setAuthError("Terjadi kesalahan. Silakan coba lagi.");
+    } finally {
+      setIsSubmitting(false);
     }
-    router.push("/stok");
   };
 
-  const handleGoogleSignIn = () => {
-    toast.success("Masuk dengan akun Google demo");
-    router.push("/stok");
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    setIsGoogleLoading(true);
+    try {
+      const { error } = await authClient.signIn.social({
+        provider: "google",
+        callbackURL: "/dashboard",
+        errorCallbackURL: "/masuk",
+      });
+      if (error) {
+        setAuthError(mapAuthError(error.code, error.message));
+        setIsGoogleLoading(false);
+      }
+    } catch {
+      setAuthError("Gagal masuk dengan Google. Silakan coba lagi.");
+      setIsGoogleLoading(false);
+    }
   };
 
   return (
@@ -60,6 +129,7 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
       illustration="signin"
       backHref="/onboarding"
       backLabel="Kembali ke halaman awal"
+      redirectIfAuthenticated={!isAccountNotLinked}
     >
       <div>
         <div className="flex flex-col items-center text-center">
@@ -128,7 +198,7 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
               type="email"
               autoComplete="email"
               value={email}
-              disabled={isAccountNotLinked}
+              disabled={isSubmitting}
               onChange={(e) => {
                 setEmail(e.target.value);
                 if (authError) setAuthError(null);
@@ -136,12 +206,8 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
               placeholder="nama@usaha.id"
               aria-invalid={Boolean(authError)}
               className={cn(
-                "h-11 w-full rounded-xl border px-3.5 text-sm placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15",
-                isAccountNotLinked
-                  ? "bg-[#EEF2F2] text-[#526465] border-[#DCE4E3] cursor-not-allowed"
-                  : "bg-white text-[#102A2C]",
-                !isAccountNotLinked &&
-                  (authError ? "border-[#C9461F]" : "border-[#DCE4E3]")
+                "h-11 w-full rounded-xl border bg-white px-3.5 text-sm text-[#102A2C] placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15 disabled:opacity-60",
+                authError ? "border-[#C9461F]" : "border-[#DCE4E3]"
               )}
             />
           </div>
@@ -159,6 +225,7 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
                 type={showPassword ? "text" : "password"}
                 autoComplete="current-password"
                 value={password}
+                disabled={isSubmitting}
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (authError) setAuthError(null);
@@ -166,7 +233,7 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
                 placeholder="Masukkan password"
                 aria-invalid={Boolean(authError)}
                 className={cn(
-                  "h-11 w-full rounded-xl border bg-white pl-3.5 pr-11 text-sm text-[#102A2C] placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15",
+                  "h-11 w-full rounded-xl border bg-white pl-3.5 pr-11 text-sm text-[#102A2C] placeholder:text-[#8A9798] outline-none transition-colors focus:border-[#0F6B6F] focus:ring-2 focus:ring-[#0F6B6F]/15 disabled:opacity-60",
                   authError ? "border-[#C9461F]" : "border-[#DCE4E3]"
                 )}
               />
@@ -210,9 +277,16 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
 
           <button
             type="submit"
-            className="mt-2 w-full inline-flex items-center justify-center h-11 px-5 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
+            disabled={isSubmitting || isGoogleLoading}
+            className="mt-2 w-full inline-flex items-center justify-center h-11 px-5 rounded-full bg-[#0F6B6F] hover:bg-[#0C575A] active:bg-[#0A4447] disabled:bg-[#DCE4E3] disabled:text-[#8A9798] disabled:cursor-not-allowed text-white text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
           >
-            {isAccountNotLinked ? "Masuk & hubungkan" : "Masuk"}
+            {isSubmitting
+              ? isAccountNotLinked
+                ? "Menghubungkan..."
+                : "Masuk..."
+              : isAccountNotLinked
+                ? "Masuk & hubungkan"
+                : "Masuk"}
           </button>
         </form>
 
@@ -227,10 +301,13 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
             <button
               type="button"
               onClick={handleGoogleSignIn}
-              className="w-full inline-flex items-center justify-center gap-2.5 h-11 px-5 rounded-full bg-white border border-[#DCE4E3] hover:bg-[#F7FAFA] text-[#102A2C] text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
+              disabled={isSubmitting || isGoogleLoading}
+              className="w-full inline-flex items-center justify-center gap-2.5 h-11 px-5 rounded-full bg-white border border-[#DCE4E3] hover:bg-[#F7FAFA] disabled:opacity-60 disabled:cursor-not-allowed text-[#102A2C] text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F6B6F] focus-visible:ring-offset-2"
             >
               <GoogleMark />
-              <span>Masuk dengan Google</span>
+              <span>
+                {isGoogleLoading ? "Menghubungkan..." : "Masuk dengan Google"}
+              </span>
             </button>
           </>
         )}
@@ -263,7 +340,14 @@ function MasukForm({ errorParam }: { errorParam: string | null }) {
 function MasukContent() {
   const searchParams = useSearchParams();
   const errorParam = searchParams.get("error");
-  return <MasukForm key={errorParam ?? "default"} errorParam={errorParam} />;
+  const initialEmail = searchParams.get("email")?.trim() ?? "";
+  return (
+    <MasukForm
+      key={`${errorParam ?? "default"}-${initialEmail}`}
+      errorParam={errorParam}
+      initialEmail={initialEmail}
+    />
+  );
 }
 
 export default function MasukPage() {

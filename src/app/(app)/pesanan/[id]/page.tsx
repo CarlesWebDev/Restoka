@@ -3,15 +3,23 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { Bell, Check } from "lucide-react";
+import { AlertTriangle, Bell, Check, Loader2 } from "lucide-react";
 import { cn } from "cn";
 import { toast } from "sonner";
 import {
-  useRestokaStore,
+  api,
+  ApiClientError,
+  formatDateTime,
   formatNumber,
+  formatPhoneDisplay,
   formatRupiah,
-  type PurchaseOrderStatus,
-} from "@/lib/mock-store";
+  notifyShellRefresh,
+  setBreadcrumbDetail,
+  streamAgentRun,
+  type ApiOrderStatus,
+  type ApiPurchaseOrder,
+  type ApiSupplier,
+} from "@/lib/api-client";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -29,8 +37,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { DetailPageSkeleton } from "@/components/restoka/page-skeletons";
 
-function getStatusMeta(status: PurchaseOrderStatus) {
+function getStatusMeta(status: ApiOrderStatus) {
   switch (status) {
     case "draft":
       return {
@@ -65,52 +74,299 @@ function getStatusMeta(status: PurchaseOrderStatus) {
   }
 }
 
-function formatWhatsappNumber(raw: string): string {
-  const digits = raw.replace(/\D/g, "");
-  if (digits.startsWith("62") && digits.length >= 11) {
-    const rest = digits.slice(2);
-    return `+62 ${rest.slice(0, 3)} ${rest.slice(3, 7)} ${rest.slice(7)}`.trim();
-  }
-  return raw.startsWith("+") ? raw : `+${digits}`;
-}
+const OOS_STEP_LABELS: Record<string, string> = {
+  parse_supplier_message: "Membaca balasan pemasok",
+  check_stock: "Memeriksa sisa stok",
+  compare_suppliers: "Membandingkan pemasok pengganti",
+  calculate_menu_impact: "Menghitung dampak ke menu",
+  create_proposal: "Menyusun usulan pengganti",
+  create_purchase_order_draft: "Menyiapkan draf pesanan pengganti",
+};
 
 export default function PesananDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const orderId = params.id;
 
-  const order = useRestokaStore((s) =>
-    s.purchaseOrders.find((po) => po.id === params.id)
-  );
-  const ingredients = useRestokaStore((s) => s.ingredients);
-  const purchaseOrders = useRestokaStore((s) => s.purchaseOrders);
-  const proposals = useRestokaStore((s) => s.proposals);
-  const updateOrder = useRestokaStore((s) => s.updateOrder);
-  const approveOrder = useRestokaStore((s) => s.approveOrder);
-  const rejectOrder = useRestokaStore((s) => s.rejectOrder);
-  const sendOrder = useRestokaStore((s) => s.sendOrder);
-  const markOrderOutOfStock = useRestokaStore((s) => s.markOrderOutOfStock);
+  const [order, setOrder] = React.useState<ApiPurchaseOrder | null>(null);
+  const [suppliers, setSuppliers] = React.useState<ApiSupplier[]>([]);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [notFound, setNotFound] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+
+  const [conflictBanner, setConflictBanner] = React.useState(false);
+  const [justSentBanner, setJustSentBanner] = React.useState(false);
+  const [isMutating, setIsMutating] = React.useState(false);
 
   const [editModalOpen, setEditModalOpen] = React.useState(false);
   const [rejectModalOpen, setRejectModalOpen] = React.useState(false);
   const [oosModalOpen, setOosModalOpen] = React.useState(false);
 
-  const [draftPacks, setDraftPacks] = React.useState<string>(() =>
-    order ? String(order.packs) : "1"
-  );
+  const [draftPacksMap, setDraftPacksMap] = React.useState<
+    Record<string, string>
+  >({});
   const [draftNote, setDraftNote] = React.useState<string>("");
-  const [supplierNote, setSupplierNote] = React.useState<string>(
-    () => order?.note ?? "Kirim sebelum jam 9 pagi"
-  );
   const [oosMessage, setOosMessage] = React.useState<string>("");
+  const [oosRunningLabel, setOosRunningLabel] = React.useState<string | null>(
+    null
+  );
+
+  const fetchOrderData = React.useCallback(async () => {
+    setIsLoading(true);
+    setNotFound(false);
+    setLoadError(null);
+    setConflictBanner(false);
+    try {
+      const [fetchedOrder, fetchedSuppliers] = await Promise.all([
+        api.getOrder(orderId),
+        api.getSuppliers(),
+      ]);
+      setOrder(fetchedOrder);
+      setSuppliers(fetchedSuppliers);
+      setBreadcrumbDetail(fetchedOrder.supplierName);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) {
+        setNotFound(true);
+      } else {
+        setLoadError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Gagal memuat detail pesanan."
+        );
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  }, [orderId]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    async function loadInitial() {
+      try {
+        const [fetchedOrder, fetchedSuppliers] = await Promise.all([
+          api.getOrder(orderId),
+          api.getSuppliers(),
+        ]);
+        if (cancelled) return;
+        setOrder(fetchedOrder);
+        setSuppliers(fetchedSuppliers);
+        setNotFound(false);
+        setLoadError(null);
+        setConflictBanner(false);
+        setBreadcrumbDetail(fetchedOrder.supplierName);
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof ApiClientError && err.status === 404) {
+          setNotFound(true);
+        } else {
+          setLoadError(
+            err instanceof ApiClientError
+              ? err.message
+              : "Gagal memuat detail pesanan."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+    void loadInitial();
+    return () => {
+      cancelled = true;
+      setBreadcrumbDetail(null);
+    };
+  }, [orderId]);
+
+  function handleActionError(err: unknown, fallbackMessage: string) {
+    if (
+      err instanceof ApiClientError &&
+      (err.status === 409 ||
+        err.code === "ORDER_CHANGED" ||
+        err.code === "ORDER_STATUS_INVALID")
+    ) {
+      setConflictBanner(true);
+      setEditModalOpen(false);
+      setRejectModalOpen(false);
+      setOosModalOpen(false);
+      return;
+    }
+    toast.error(err instanceof ApiClientError ? err.message : fallbackMessage);
+  }
 
   function openEditModal() {
     if (!order) return;
-    setDraftPacks(String(order.packs));
-    setDraftNote(supplierNote);
+    const nextMap: Record<string, string> = {};
+    for (const item of order.items) {
+      nextMap[item.ingredientId] = String(item.packs);
+    }
+    setDraftPacksMap(nextMap);
+    setDraftNote(order.note ?? "");
     setEditModalOpen(true);
   }
 
-  if (!order) {
+  async function handleSaveEdit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!order || isMutating) return;
+
+    const updatedItems: { ingredientId: string; packs: number }[] = [];
+    for (const item of order.items) {
+      const raw = draftPacksMap[item.ingredientId] ?? String(item.packs);
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        toast.error(`Jumlah pak untuk ${item.name} harus lebih dari 0.`);
+        return;
+      }
+      updatedItems.push({ ingredientId: item.ingredientId, packs: parsed });
+    }
+
+    setIsMutating(true);
+    try {
+      const trimmedNote = draftNote.trim();
+      const updated = await api.updateOrder(order.id, {
+        version: order.version,
+        note: trimmedNote ? trimmedNote : null,
+        items: updatedItems,
+      });
+      setOrder(updated);
+      setConflictBanner(false);
+      setEditModalOpen(false);
+      notifyShellRefresh();
+      toast.success("Pesanan berhasil diperbarui.");
+    } catch (err) {
+      handleActionError(err, "Gagal memperbarui pesanan.");
+    } finally {
+      setIsMutating(false);
+    }
+  }
+
+  async function handleApprove() {
+    if (!order || isMutating) return;
+    setIsMutating(true);
+    try {
+      const updated = await api.approveOrder(order.id, order.version);
+      setOrder(updated);
+      setConflictBanner(false);
+      notifyShellRefresh();
+      toast.success("Pesanan disetujui. Siap dikirim lewat WhatsApp.");
+    } catch (err) {
+      handleActionError(err, "Gagal menyetujui pesanan.");
+    } finally {
+      setIsMutating(false);
+    }
+  }
+
+  async function handleSendWhatsapp() {
+    if (!order || isMutating) return;
+    setIsMutating(true);
+    try {
+      const { order: updated, whatsappUrl } = await api.sendOrder(
+        order.id,
+        order.version
+      );
+      setOrder(updated);
+      setConflictBanner(false);
+      setJustSentBanner(true);
+      notifyShellRefresh();
+      toast.success("Pesanan ditandai terkirim.", {
+        description: "Membuka pesan WhatsApp ke pemasok.",
+      });
+      if (whatsappUrl) {
+        window.open(whatsappUrl, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      handleActionError(err, "Gagal mengirim pesanan lewat WhatsApp.");
+    } finally {
+      setIsMutating(false);
+    }
+  }
+
+  async function handleConfirmReject() {
+    if (!order || isMutating) return;
+    setIsMutating(true);
+    try {
+      const updated = await api.rejectOrder(order.id, order.version);
+      setOrder(updated);
+      setConflictBanner(false);
+      setRejectModalOpen(false);
+      notifyShellRefresh();
+      toast.info("Pesanan ditolak.");
+    } catch (err) {
+      handleActionError(err, "Gagal menolak pesanan.");
+    } finally {
+      setIsMutating(false);
+    }
+  }
+
+  async function handleMarkOutOfStock(event: React.FormEvent) {
+    event.preventDefault();
+    if (!order || isMutating) return;
+
+    setIsMutating(true);
+    setOosRunningLabel("Mencatat stok habis...");
+
+    let markedOrder: ApiPurchaseOrder;
+    try {
+      markedOrder = await api.markOrderOutOfStock(order.id, order.version);
+      setOrder(markedOrder);
+      setConflictBanner(false);
+      notifyShellRefresh();
+    } catch (err) {
+      setIsMutating(false);
+      setOosRunningLabel(null);
+      handleActionError(err, "Gagal menandai stok habis.");
+      return;
+    }
+
+    setOosRunningLabel("Restoka sedang mencari pemasok pengganti...");
+    try {
+      const trimmedMsg = oosMessage.trim();
+      const result = await streamAgentRun(
+        {
+          sourceOrderId: markedOrder.id,
+          excludeSupplierId: markedOrder.supplierId,
+          supplierMessage: trimmedMsg || undefined,
+        },
+        (evt) => {
+          if (evt.event === "step") {
+            const label =
+              OOS_STEP_LABELS[evt.data.tool] ??
+              evt.data.tool.replaceAll("_", " ");
+            setOosRunningLabel(`${label}...`);
+          }
+        }
+      );
+
+      setOosModalOpen(false);
+      setOosMessage("");
+      setOosRunningLabel(null);
+      notifyShellRefresh();
+
+      if (result.proposalId) {
+        toast.success("Stok habis dicatat. Usulan pemasok pengganti siap.");
+        router.push(`/usulan/${result.proposalId}`);
+      } else {
+        toast.info(result.summary || "Pesanan ditandai stok habis.");
+      }
+    } catch (err) {
+      setOosModalOpen(false);
+      setOosMessage("");
+      setOosRunningLabel(null);
+      toast.error(
+        err instanceof ApiClientError
+          ? err.message
+          : "Stok habis dicatat, tetapi gagal mencari pengganti otomatis."
+      );
+    } finally {
+      setIsMutating(false);
+    }
+  }
+
+  if (isLoading) {
+    return <DetailPageSkeleton />;
+  }
+
+  if (notFound || (!order && !loadError)) {
     return (
       <div className="rounded-2xl border border-[#DCE4E3] bg-white px-6 py-10 text-center">
         <h1 className="text-[18px] font-bold text-[#102A2C]">
@@ -132,79 +388,41 @@ export default function PesananDetailPage() {
     );
   }
 
+  if (loadError || !order) {
+    return (
+      <div className="rounded-2xl border border-[#F4C9BC] bg-white px-6 py-10 text-center">
+        <h1 className="text-[16px] font-bold text-[#A63817]">
+          Gagal memuat detail pesanan
+        </h1>
+        <p className="mt-1.5 text-[13px] text-[#526465]">
+          {loadError ?? "Terjadi kesalahan."}
+        </p>
+        <div className="mt-5 flex justify-center gap-2.5">
+          <Link
+            href="/pesanan"
+            className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] hover:bg-[#E2E8E8]"
+          >
+            Kembali ke Pesanan
+          </Link>
+          <button
+            type="button"
+            onClick={() => void fetchOrderData()}
+            className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558]"
+          >
+            Muat ulang
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const statusMeta = getStatusMeta(order.status);
-  const subtotal = order.packs * order.unitPrice;
-  const ingredientUnit =
-    ingredients.find((i) => i.id === order.ingredientId)?.unit ?? "";
-
-  const replacementProposal = proposals.find(
-    (p) => p.replacesOrderId === order.id
-  );
-  const replacementOrder = purchaseOrders.find(
-    (po) => po.replacesOrderId === order.id
-  );
-  const replacedOrder = order.replacesOrderId
-    ? purchaseOrders.find((po) => po.id === order.replacesOrderId)
-    : undefined;
-
+  const supplier = suppliers.find((s) => s.id === order.supplierId);
   const headerSubtitle = order.replacesOrderId
-    ? `Menggantikan pesanan ke ${replacedOrder?.supplierName ?? "Pemasok C"} yang stoknya habis`
-    : order.status === "sent"
-      ? formatWhatsappNumber(order.supplierWhatsapp)
-      : order.createdAt;
-
-  function handleSaveEdit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!order) return;
-    const parsedPacks = Number.parseInt(draftPacks, 10);
-    if (!Number.isFinite(parsedPacks) || parsedPacks <= 0) {
-      toast.error("Jumlah pak harus lebih dari 0.");
-      return;
-    }
-    const trimmedNote = draftNote.trim();
-    updateOrder(order.id, { packs: parsedPacks, note: trimmedNote });
-    setSupplierNote(trimmedNote);
-    setEditModalOpen(false);
-    toast.success("Pesanan berhasil diperbarui.");
-  }
-
-  function handleApprove() {
-    if (!order) return;
-    approveOrder(order.id);
-    toast.success("Pesanan disetujui. Siap dikirim lewat WhatsApp.");
-  }
-
-  function handleSendWhatsapp() {
-    if (!order) return;
-    const waUrl = sendOrder(order.id);
-    toast.success("Pesanan ditandai terkirim.", {
-      description: "Membuka pesan WhatsApp ke pemasok.",
-    });
-    if (waUrl) {
-      window.open(waUrl, "_blank", "noopener,noreferrer");
-    }
-  }
-
-  function handleConfirmReject() {
-    if (!order) return;
-    rejectOrder(order.id);
-    setRejectModalOpen(false);
-    toast.info("Pesanan ditolak.");
-  }
-
-  function handleMarkOutOfStock(event: React.FormEvent) {
-    event.preventDefault();
-    if (!order) return;
-    const createdProposal = markOrderOutOfStock(order.id, oosMessage);
-    setOosModalOpen(false);
-    setOosMessage("");
-    if (createdProposal) {
-      toast.success("Stok habis dicatat. Usulan pemasok pengganti siap.");
-      router.push(`/usulan/${createdProposal.id}`);
-    } else {
-      toast.info("Pesanan ditandai stok habis.");
-    }
-  }
+    ? "Pesanan pengganti untuk pemasok yang stoknya habis"
+    : supplier?.phone
+      ? formatPhoneDisplay(supplier.phone)
+      : `Versi #${order.version}`;
 
   const step1Done = true;
   const step2Done =
@@ -229,7 +447,7 @@ export default function PesananDetailPage() {
         order.status === "rejected"
           ? "Pesanan ditolak"
           : step2Done
-            ? (order.approvedAt ?? "28 Des 2026, 09.20")
+            ? formatDateTime(order.approvedAt)
             : "Menunggu Anda",
       done: step2Done,
     },
@@ -241,7 +459,7 @@ export default function PesananDetailPage() {
           : order.status === "replaced"
             ? "Digantikan pesanan baru"
             : step3Done
-              ? (order.sentAt ?? "28 Des 2026, 09.25")
+              ? formatDateTime(order.sentAt)
               : "Lewat WhatsApp Anda",
       done: step3Done,
     },
@@ -268,8 +486,31 @@ export default function PesananDetailPage() {
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Full-width mint banner when sent */}
-      {order.status === "sent" && (
+      {/* 12l Optimistic lock 409 conflict banner */}
+      {conflictBanner && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F4C9BC] bg-[#FDECE7] px-4 py-3 text-[13px] font-medium text-[#A63817]"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="size-4 shrink-0 text-[#A63817]" />
+            <span>
+              Pesanan berubah saat dibuka. Muat ulang untuk melihat versi
+              terbaru.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchOrderData()}
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-3.5 text-[12px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7]"
+          >
+            Muat ulang pesanan
+          </button>
+        </div>
+      )}
+
+      {/* 12g Full-width mint banner when sent */}
+      {(justSentBanner || order.status === "sent") && (
         <div className="rounded-xl bg-[#DCEAE8] px-4 py-3 text-[13px] font-medium text-[#0F6B6F]">
           ✓ WhatsApp sudah dibuka. Pastikan pesannya terkirim ke{" "}
           {order.supplierName}.
@@ -302,22 +543,25 @@ export default function PesananDetailPage() {
               <>
                 <button
                   type="button"
+                  disabled={isMutating}
                   onClick={() => setRejectModalOpen(true)}
-                  className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8]"
+                  className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8] disabled:opacity-60"
                 >
                   Tolak
                 </button>
                 <button
                   type="button"
+                  disabled={isMutating}
                   onClick={openEditModal}
-                  className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7]"
+                  className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7] disabled:opacity-60"
                 >
                   Ubah
                 </button>
                 <button
                   type="button"
-                  onClick={handleApprove}
-                  className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558]"
+                  disabled={isMutating}
+                  onClick={() => void handleApprove()}
+                  className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558] disabled:opacity-60"
                 >
                   Setujui
                 </button>
@@ -328,22 +572,25 @@ export default function PesananDetailPage() {
               <>
                 <button
                   type="button"
+                  disabled={isMutating}
                   onClick={() => setRejectModalOpen(true)}
-                  className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7]"
+                  className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7] disabled:opacity-60"
                 >
                   Tolak
                 </button>
                 <button
                   type="button"
+                  disabled={isMutating}
                   onClick={openEditModal}
-                  className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7]"
+                  className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7] disabled:opacity-60"
                 >
                   Ubah
                 </button>
                 <button
                   type="button"
-                  onClick={handleSendWhatsapp}
-                  className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558]"
+                  disabled={isMutating}
+                  onClick={() => void handleSendWhatsapp()}
+                  className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558] disabled:opacity-60"
                 >
                   Kirim lewat WhatsApp
                 </button>
@@ -353,8 +600,9 @@ export default function PesananDetailPage() {
             {order.status === "sent" && (
               <button
                 type="button"
+                disabled={isMutating}
                 onClick={() => setOosModalOpen(true)}
-                className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7]"
+                className="inline-flex h-9 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7] disabled:opacity-60"
               >
                 Tandai stok habis
               </button>
@@ -369,21 +617,15 @@ export default function PesananDetailPage() {
               <p className="text-[13px] font-semibold text-[#A63817]">
                 Stok habis di {order.supplierName}
               </p>
-              {order.outOfStockNote && (
-                <p className="mt-0.5 text-[12px] text-[#A63817]">
-                  {order.outOfStockNote}
-                </p>
-              )}
+              <p className="mt-0.5 text-[12px] text-[#A63817]">
+                Buka Usulan untuk memeriksa perbandingan pemasok pengganti.
+              </p>
             </div>
             <Link
-              href={
-                replacementProposal
-                  ? `/usulan/${replacementProposal.id}`
-                  : "/usulan"
-              }
+              href="/usulan"
               className="inline-flex h-8 shrink-0 items-center justify-center rounded-full bg-[#0F6B6F] px-4 text-[12px] font-semibold text-white transition-colors hover:bg-[#0B5558]"
             >
-              {replacementProposal ? "Lihat usulan pengganti" : "Buka Usulan"}
+              Buka Usulan
             </Link>
           </div>
         )}
@@ -395,18 +637,15 @@ export default function PesananDetailPage() {
                 Pesanan ini telah diganti
               </p>
               <p className="mt-0.5 text-[12px] text-[#526465]">
-                {order.outOfStockNote ??
-                  "Pengadaan dialihkan ke pemasok pengganti."}
+                Pengadaan dialihkan ke pemasok pengganti.
               </p>
             </div>
-            {replacementOrder && (
-              <Link
-                href={`/pesanan/${replacementOrder.id}`}
-                className="inline-flex h-8 shrink-0 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[12px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7]"
-              >
-                Lihat pesanan pengganti
-              </Link>
-            )}
+            <Link
+              href="/pesanan"
+              className="inline-flex h-8 shrink-0 items-center justify-center rounded-full border border-[#DCE4E3] bg-white px-4 text-[12px] font-medium text-[#102A2C] transition-colors hover:bg-[#F4F7F7]"
+            >
+              Lihat semua pesanan
+            </Link>
           </div>
         )}
 
@@ -459,22 +698,26 @@ export default function PesananDetailPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  <TableRow className="border-b border-[#DCE4E3] hover:bg-transparent">
-                    <TableCell className="pl-0 py-4 text-left text-[13px] font-semibold text-[#102A2C]">
-                      {order.ingredientName}
-                    </TableCell>
-                    <TableCell className="py-4 text-left text-[13px] text-[#526465] tabular-nums whitespace-nowrap">
-                      {order.packs} {order.packUnit} x{" "}
-                      {formatNumber(order.packSize)}
-                      {ingredientUnit ? ` ${ingredientUnit}` : ""}
-                    </TableCell>
-                    <TableCell className="py-4 text-left text-[13px] text-[#526465] tabular-nums whitespace-nowrap">
-                      {formatRupiah(order.unitPrice)}
-                    </TableCell>
-                    <TableCell className="pr-0 py-4 text-left text-[13px] font-semibold text-[#102A2C] tabular-nums whitespace-nowrap">
-                      {formatRupiah(subtotal)}
-                    </TableCell>
-                  </TableRow>
+                  {order.items.map((item) => (
+                    <TableRow
+                      key={item.ingredientId}
+                      className="border-b border-[#DCE4E3] hover:bg-transparent"
+                    >
+                      <TableCell className="pl-0 py-4 text-left text-[13px] font-semibold text-[#102A2C]">
+                        {item.name}
+                      </TableCell>
+                      <TableCell className="py-4 text-left text-[13px] text-[#526465] tabular-nums whitespace-nowrap">
+                        {item.packs} pak x {formatNumber(item.packSize)}{" "}
+                        {item.uom}
+                      </TableCell>
+                      <TableCell className="py-4 text-left text-[13px] text-[#526465] tabular-nums whitespace-nowrap">
+                        {formatRupiah(item.pricePerPack)}
+                      </TableCell>
+                      <TableCell className="pr-0 py-4 text-left text-[13px] font-semibold text-[#102A2C] tabular-nums whitespace-nowrap">
+                        {formatRupiah(item.packs * item.pricePerPack)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
                 </TableBody>
               </Table>
             </div>
@@ -504,7 +747,7 @@ export default function PesananDetailPage() {
               Catatan untuk pemasok
             </h2>
             <p className="mt-2 text-[13px] text-[#526465]">
-              {supplierNote || "Tidak ada catatan tambahan untuk pemasok."}
+              {order.note || "Tidak ada catatan tambahan untuk pemasok."}
             </p>
           </section>
         </div>
@@ -563,7 +806,7 @@ export default function PesananDetailPage() {
           showCloseButton={false}
           className="sm:max-w-md rounded-2xl border border-[#DCE4E3] bg-white p-6"
         >
-          <form onSubmit={handleSaveEdit}>
+          <form onSubmit={(e) => void handleSaveEdit(e)}>
             <DialogHeader>
               <DialogTitle className="text-[16px] font-bold text-[#102A2C]">
                 Ubah pesanan
@@ -574,22 +817,31 @@ export default function PesananDetailPage() {
             </DialogHeader>
 
             <div className="py-4 space-y-4">
-              <div>
-                <label
-                  htmlFor="edit-order-packs"
-                  className="mb-1.5 block text-[13px] font-medium text-[#102A2C]"
-                >
-                  Jumlah {order.ingredientName} ({order.packUnit})
-                </label>
-                <Input
-                  id="edit-order-packs"
-                  type="number"
-                  min={1}
-                  value={draftPacks}
-                  onChange={(e) => setDraftPacks(e.target.value)}
-                  className="h-10 rounded-xl border-[#DCE4E3] bg-white tabular-nums"
-                />
-              </div>
+              {order.items.map((item) => (
+                <div key={item.ingredientId}>
+                  <label
+                    htmlFor={`edit-order-packs-${item.ingredientId}`}
+                    className="mb-1.5 block text-[13px] font-medium text-[#102A2C]"
+                  >
+                    Jumlah {item.name} (pak)
+                  </label>
+                  <Input
+                    id={`edit-order-packs-${item.ingredientId}`}
+                    type="number"
+                    min={1}
+                    value={
+                      draftPacksMap[item.ingredientId] ?? String(item.packs)
+                    }
+                    onChange={(e) =>
+                      setDraftPacksMap((prev) => ({
+                        ...prev,
+                        [item.ingredientId]: e.target.value,
+                      }))
+                    }
+                    className="h-10 rounded-xl border-[#DCE4E3] bg-white tabular-nums"
+                  />
+                </div>
+              ))}
 
               <div>
                 <label
@@ -612,16 +864,18 @@ export default function PesananDetailPage() {
             <div className="mt-2 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
               <button
                 type="button"
+                disabled={isMutating}
                 onClick={() => setEditModalOpen(false)}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8]"
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8] disabled:opacity-60"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558]"
+                disabled={isMutating}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558] disabled:opacity-60"
               >
-                Simpan perubahan
+                {isMutating ? "Menyimpan..." : "Simpan perubahan"}
               </button>
             </div>
           </form>
@@ -652,29 +906,36 @@ export default function PesananDetailPage() {
           <div className="mt-4 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
             <button
               type="button"
+              disabled={isMutating}
               onClick={() => setRejectModalOpen(false)}
-              className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8]"
+              className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8] disabled:opacity-60"
             >
               Batal
             </button>
             <button
               type="button"
-              onClick={handleConfirmReject}
-              className="inline-flex h-9 items-center justify-center rounded-full bg-[#C9461F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#B23B18]"
+              disabled={isMutating}
+              onClick={() => void handleConfirmReject()}
+              className="inline-flex h-9 items-center justify-center rounded-full bg-[#C9461F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#B23B18] disabled:opacity-60"
             >
-              Tolak pesanan
+              {isMutating ? "Menolak..." : "Tolak pesanan"}
             </button>
           </div>
         </DialogContent>
       </Dialog>
 
       {/* 12h Modal: Tandai stok habis */}
-      <Dialog open={oosModalOpen} onOpenChange={setOosModalOpen}>
+      <Dialog
+        open={oosModalOpen}
+        onOpenChange={(open) => {
+          if (!isMutating) setOosModalOpen(open);
+        }}
+      >
         <DialogContent
           showCloseButton={false}
           className="sm:max-w-md rounded-2xl border border-[#DCE4E3] bg-white p-6"
         >
-          <form onSubmit={handleMarkOutOfStock}>
+          <form onSubmit={(e) => void handleMarkOutOfStock(e)}>
             <DialogHeader>
               <DialogTitle className="text-[16px] font-bold text-[#102A2C]">
                 Tandai stok habis
@@ -684,37 +945,48 @@ export default function PesananDetailPage() {
               </DialogDescription>
             </DialogHeader>
 
-            <div className="py-4 space-y-2">
-              <label
-                htmlFor="oos-reply-textarea"
-                className="block text-[13px] font-medium text-[#102A2C]"
-              >
-                Balasan pemasok (boleh kosong)
-              </label>
-              <Textarea
-                id="oos-reply-textarea"
-                rows={4}
-                value={oosMessage}
-                onChange={(e) => setOosMessage(e.target.value)}
-                placeholder='Contoh: "Maaf kak, susu UHT lagi kosong sampai minggu depan."'
-                className="rounded-xl border-[#DCE4E3] bg-white text-[13px]"
-                autoFocus
-              />
-            </div>
+            {oosRunningLabel ? (
+              <div className="my-5 flex items-center gap-3 rounded-xl bg-[#F4F7F7] px-4 py-3.5 text-[13px] font-medium text-[#102A2C]">
+                <Loader2 className="size-4 shrink-0 animate-spin text-[#0F6B6F]" />
+                <span>{oosRunningLabel}</span>
+              </div>
+            ) : (
+              <div className="py-4 space-y-2">
+                <label
+                  htmlFor="oos-reply-textarea"
+                  className="block text-[13px] font-medium text-[#102A2C]"
+                >
+                  Balasan pemasok (boleh kosong)
+                </label>
+                <Textarea
+                  id="oos-reply-textarea"
+                  rows={4}
+                  value={oosMessage}
+                  onChange={(e) => setOosMessage(e.target.value)}
+                  placeholder='Contoh: "Maaf kak, susu UHT lagi kosong sampai minggu depan."'
+                  className="rounded-xl border-[#DCE4E3] bg-white text-[13px]"
+                  autoFocus
+                />
+              </div>
+            )}
 
             <div className="mt-2 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
               <button
                 type="button"
+                disabled={isMutating}
                 onClick={() => setOosModalOpen(false)}
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8]"
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#EEF2F2] px-4 text-[13px] font-medium text-[#102A2C] transition-colors hover:bg-[#E2E8E8] disabled:opacity-60"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558]"
+                disabled={isMutating}
+                className="inline-flex h-9 items-center justify-center rounded-full bg-[#0F6B6F] px-5 text-[13px] font-semibold text-white transition-colors hover:bg-[#0B5558] disabled:opacity-60"
               >
-                Tandai habis & cari pengganti
+                {isMutating
+                  ? "Mencari pengganti..."
+                  : "Tandai habis & cari pengganti"}
               </button>
             </div>
           </form>
